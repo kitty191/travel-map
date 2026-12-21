@@ -1,0 +1,4 @@
+# Copy this file to local.properties and fill in your free AMap developer keys
+sdk.dir=.toolchain/android-sdk
+AMAP_ANDROID_KEY=YOUR_AMAP_ANDROID_SDK_KEY
+AMAP_WEB_SERVICE_KEY=YOUR_AMAP_WEB_SERVICE_KEY

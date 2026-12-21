@@ -1,0 +1,24 @@
+# Local isolated toolchain (JDK, Android SDK, Gradle cache) - kept inside workspace for easy cleanup
+.toolchain/
+
+# Gradle & Android build outputs
+.gradle/
+build/
+app/build/
+captures/
+*.apk
+*.ap_
+*.aab
+*.dex
+*.class
+
+# Local configuration & secrets (Amap API keys, SDK paths)
+local.properties
+*.jks
+*.keystore
+
+# IDE files
+.idea/
+*.iml
+.DS_Store
+*.log

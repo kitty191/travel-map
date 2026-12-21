@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Multi-origin dashed arcs converging to a meeting pin -->
+    <path
+        android:strokeColor="#FF5A5F"
+        android:strokeWidth="3.5"
+        android:strokeLineCap="round"
+        android:pathData="M28,74 Q36,54 54,48" />
+    <path
+        android:strokeColor="#34D399"
+        android:strokeWidth="3.5"
+        android:strokeLineCap="round"
+        android:pathData="M80,74 Q72,54 54,48" />
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="4.5"
+        android:strokeLineCap="round"
+        android:pathData="M54,48 Q64,34 74,34" />
+    <!-- Glowing meeting pin -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,30 C46,30 40,36 40,44 C40,54 54,68 54,68 C54,68 68,54 68,44 C68,36 62,30 54,30 Z" />
+    <path
+        android:fillColor="#2563EB"
+        android:pathData="M54,38 A6,6 0 1,1 54,50 A6,6 0 1,1 54,38 Z" />
+</vector>
