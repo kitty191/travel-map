@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT_DIR="/Users/zhengweisong/Desktop/map"
+ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 export JAVA_HOME="$ROOT_DIR/.toolchain/jdk-17/Contents/Home"
 export ANDROID_HOME="$ROOT_DIR/.toolchain/android-sdk"
 export ANDROID_SDK_ROOT="$ANDROID_HOME"

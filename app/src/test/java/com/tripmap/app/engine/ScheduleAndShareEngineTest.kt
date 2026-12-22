@@ -2,12 +2,17 @@ package com.tripmap.app.engine
 
 import com.tripmap.app.data.GuangzhouDemoData
 import com.tripmap.app.model.ComputedLeg
+import com.tripmap.app.model.LatLngPoint
 import com.tripmap.app.model.LegType
 import com.tripmap.app.model.TimeScheduleMode
 import com.tripmap.app.model.TransportMode
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.util.Base64
+import java.util.zip.GZIPOutputStream
 
 class ScheduleAndShareEngineTest {
 
@@ -69,8 +74,43 @@ class ScheduleAndShareEngineTest {
     }
 
     @Test
-    fun shareCodeRoundTripPreservesTripContent() {
-        val trip = GuangzhouDemoData.createDefaultGuangzhouTrip()
+    fun groupCostAccountsForPerPersonTransitAndSharedTaxi() {
+        val trip = GuangzhouDemoData.createDefaultGuangzhouTrip() // 3 travelers, 4 stops
+        val s = trip.stops
+        val legs = mapOf(
+            // Approach legs: 4 + 20 + 2 = 26 yuan
+            trip.approachLegKey(trip.travelers[0].id, s[0].id) to fakeLeg("a1", LegType.APPROACH, 1200, TransportMode.TRANSIT, 4.0),
+            trip.approachLegKey(trip.travelers[1].id, s[0].id) to fakeLeg("a2", LegType.APPROACH, 1200, TransportMode.DRIVING, 20.0),
+            trip.approachLegKey(trip.travelers[2].id, s[0].id) to fakeLeg("a3", LegType.APPROACH, 1200, TransportMode.RIDING, 2.0),
+            // Shared legs: driving (1 car = 18), walking (0), transit (3 * 5 = 15) => 33 yuan
+            trip.sharedLegKey(s[0].id, s[1].id) to fakeLeg("s1", LegType.SHARED, 600, TransportMode.DRIVING, 18.0),
+            trip.sharedLegKey(s[1].id, s[2].id) to fakeLeg("s2", LegType.SHARED, 600, TransportMode.WALKING, 0.0),
+            trip.sharedLegKey(s[2].id, s[3].id) to fakeLeg("s3", LegType.SHARED, 900, TransportMode.TRANSIT, 5.0)
+        )
+
+        val result = ScheduleCalculator.calculate(trip, legs)
+        assertFalse(result.hasPendingLegs)
+        assertEquals(59.0, result.totalEstimatedCostYuan, 0.01)
+        assertEquals(59.0 / 3.0, result.perPersonEstimatedCostYuan, 0.01)
+    }
+
+    @Test
+    fun emptyStopsAndOvernightFormattingWorkCleanly() {
+        val emptyTrip = GuangzhouDemoData.createDefaultGuangzhouTrip().copy(stops = emptyList())
+        val res = ScheduleCalculator.calculate(emptyTrip, emptyMap())
+        assertTrue(res.stopSchedules.isEmpty())
+        assertTrue(res.travelerSchedules.isEmpty())
+
+        assertEquals("+1天 00:15", ScheduleCalculator.formatMinuteOfDay(24 * 60 + 15))
+        assertEquals("前一天 23:45", ScheduleCalculator.formatMinuteOfDay(-15))
+        assertEquals("3.2 km", ScheduleCalculator.formatDistance(3200))
+    }
+
+    @Test
+    fun shareCodeRoundTripPreservesTripContentAndSelectedOptions() {
+        val trip = GuangzhouDemoData.createDefaultGuangzhouTrip().copy(
+            selectedOptionIndices = mapOf("stop_shamian->stop_canton_tower" to 1)
+        )
         val code = TripShareCodec.encode(trip)
         assertTrue(code.startsWith("TRIP1://"))
 
@@ -79,9 +119,54 @@ class ScheduleAndShareEngineTest {
         assertEquals(trip.travelers.size, decoded.travelers.size)
         assertEquals(trip.stops.size, decoded.stops.size)
         assertEquals(trip.targetMeetMinuteOfDay, decoded.targetMeetMinuteOfDay)
+        assertEquals(1, decoded.selectedOptionIndices["stop_shamian->stop_canton_tower"])
     }
 
-    private fun fakeLeg(id: String, type: LegType, durationSec: Int): ComputedLeg {
+    @Test
+    fun shareCodeExtractsFromNoisyWeChatMessageWithPunctuationAndLineWraps() {
+        val trip = GuangzhouDemoData.createDefaultGuangzhouTrip()
+        val code = TripShareCodec.encode(trip)
+
+        // Case 1: embedded with Chinese punctuation directly attached at end
+        val noisy = "周末行程我排好了，复制下面口令打开TripMap：\n${code}，大家看看时间合适不！"
+        val decoded1 = TripShareCodec.decode(noisy).getOrThrow()
+        assertEquals(trip.stops.size, decoded1.stops.size)
+
+        // Case 2: line-wrapped token
+        val half = code.length / 2
+        val wrapped = "行程口令：\n${code.substring(0, half)}\n${code.substring(half)}  快看"
+        val decoded2 = TripShareCodec.decode(wrapped).getOrThrow()
+        assertEquals(trip.travelers.size, decoded2.travelers.size)
+    }
+
+    @Test
+    fun shareCodecRejectsZipBombAndInvalidTrips() {
+        // Construct a highly compressible 400KB payload (exceeds 256KB limit)
+        val oversizedJson = "{\"padding\":\"" + "A".repeat(400_000) + "\"}"
+        val baos = ByteArrayOutputStream()
+        GZIPOutputStream(baos).use { it.write(oversizedJson.toByteArray(Charsets.UTF_8)) }
+        val bombToken = "TRIP1://" + Base64.getUrlEncoder().withoutPadding().encodeToString(baos.toByteArray())
+        assertTrue(TripShareCodec.decode(bombToken).isFailure)
+
+        // Reject invalid coordinates
+        val badTrip = GuangzhouDemoData.createDefaultGuangzhouTrip().let { t ->
+            t.copy(stops = listOf(t.stops.first().copy(point = LatLngPoint(999.0, 113.2))))
+        }
+        val badCode = TripShareCodec.encode(badTrip)
+        assertTrue(TripShareCodec.decode(badCode).isFailure)
+
+        // Reject empty stops
+        val emptyStopTrip = GuangzhouDemoData.createDefaultGuangzhouTrip().copy(stops = emptyList())
+        assertTrue(TripShareCodec.decode(TripShareCodec.encode(emptyStopTrip)).isFailure)
+    }
+
+    private fun fakeLeg(
+        id: String,
+        type: LegType,
+        durationSec: Int,
+        mode: TransportMode = TransportMode.TRANSIT,
+        costYuan: Double = 4.0
+    ): ComputedLeg {
         val pt = GuangzhouDemoData.guangzhouPoiPresets.first().point
         return ComputedLeg(
             id = id,
@@ -90,10 +175,10 @@ class ScheduleAndShareEngineTest {
             fromPoint = pt,
             toName = "B",
             toPoint = pt,
-            mode = TransportMode.TRANSIT,
+            mode = mode,
             durationSec = durationSec,
             distanceMeters = 5000,
-            costYuan = 4.0,
+            costYuan = costYuan,
             summary = "test",
             polyline = listOf(pt, pt),
             steps = emptyList()

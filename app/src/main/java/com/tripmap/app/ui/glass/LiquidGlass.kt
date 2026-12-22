@@ -11,8 +11,10 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -30,16 +32,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.Navigation
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -63,6 +64,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
@@ -71,12 +73,13 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.tripmap.app.ui.components.TripIcons
 import kotlin.math.roundToInt
 
 /**
  * v2 Android 13+ AGSL Liquid Glass optical lens shader (faithful port of bilalgursen/liquid-glass).
- * Improvements in v2:
- * - Sharper curved bezel refraction so map roads & colored routes visibly bend across edges
+ * Improvements:
+ * - Curved bezel refraction so map roads & colored routes visibly bend across edges
  * - Subtle optical prism dispersion (chromatic aberration) strictly along curved glass rim
  * - Adaptive Light/Dark specular highlight & internal bounce rim
  * - Vibrancy lift + clean optical tint without milky muddiness
@@ -178,11 +181,29 @@ half4 main(float2 fragCoord) {
 }
 """
 
-data class BackdropState(
+/**
+ * Draw-only invalidation controller so camera panning triggers ONLY the Draw phase
+ * of backdrop/glass layers without recomposing MainScreen or any glass children.
+ */
+class BackdropController {
+    internal var tick by mutableIntStateOf(0)
+
+    fun invalidate() {
+        tick++
+    }
+}
+
+@Composable
+fun rememberBackdropController(): BackdropController = remember { BackdropController() }
+
+class BackdropState(
     val layer: GraphicsLayer,
-    val tick: Int,
-    val isDark: Boolean
-)
+    val controller: BackdropController,
+    initialDark: Boolean
+) {
+    var isDark by mutableStateOf(initialDark)
+    var hostOriginInRoot by mutableStateOf(Offset.Zero)
+}
 
 val LocalBackdropState = compositionLocalOf<BackdropState?> { null }
 
@@ -191,11 +212,6 @@ enum class GlassMaterial {
     TINTED
 }
 
-/**
- * Optical tier presets calibrated to match bilalgursen/liquid-glass:
- * - CRYSTAL_PILL: Low blur + high optical lens bending (map lines visibly refract!)
- * - FROSTED_SHEET: Refined translucency for readable timeline content over glowing map colors
- */
 enum class GlassTier(
     val blurDp: Dp,
     val bezelDp: Dp,
@@ -271,15 +287,18 @@ fun glassPaletteFor(isDark: Boolean): GlassPalette = if (isDark) {
 
 @Composable
 fun LiquidGlassBackdropHost(
-    backdropTick: Int,
+    controller: BackdropController,
     isDarkMap: Boolean,
     modifier: Modifier = Modifier,
     backdrop: @Composable () -> Unit,
     overlay: @Composable BoxScope.() -> Unit
 ) {
     val backdropLayer = rememberGraphicsLayer()
-    val state = remember(backdropLayer, backdropTick, isDarkMap) {
-        BackdropState(backdropLayer, backdropTick, isDarkMap)
+    val state = remember(backdropLayer, controller) {
+        BackdropState(backdropLayer, controller, isDarkMap)
+    }
+    SideEffect {
+        state.isDark = isDarkMap
     }
 
     CompositionLocalProvider(LocalBackdropState provides state) {
@@ -287,9 +306,13 @@ fun LiquidGlassBackdropHost(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .onGloballyPositioned { coords ->
+                        state.hostOriginInRoot = coords.positionInRoot()
+                    }
                     .drawWithContent {
+                        // Read controller.tick strictly in Draw phase (zero recompositions during map pan)
                         @Suppress("UNUSED_VARIABLE")
-                        val tick = backdropTick
+                        val tick = controller.tick
                         backdropLayer.record {
                             this@drawWithContent.drawContent()
                         }
@@ -344,6 +367,19 @@ fun LiquidGlassSurface(
     val refractPx = with(density) { tier.refractionDp.toPx() }
     val chromaPx = with(density) { tier.chromaDp.toPx() }
 
+    // Cache blur RenderEffect across frames instead of reallocating per draw
+    val cachedBlurEffect = remember(blurPx) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            AndroidRenderEffect.createBlurEffect(
+                blurPx.coerceAtLeast(1f),
+                blurPx.coerceAtLeast(1f),
+                Shader.TileMode.CLAMP
+            )
+        } else {
+            null
+        }
+    }
+
     val rimBrush = remember(isDark, material, resolvedTint) {
         if (isDark) {
             Brush.linearGradient(
@@ -381,6 +417,7 @@ fun LiquidGlassSurface(
             .drawBehind {
                 val canUseAgsl = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                     runtimeShader != null &&
+                    cachedBlurEffect != null &&
                     backdropState != null &&
                     size.width >= 4f &&
                     size.height >= 4f &&
@@ -388,7 +425,7 @@ fun LiquidGlassSurface(
 
                 if (canUseAgsl && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     @Suppress("UNUSED_VARIABLE")
-                    val tick = backdropState!!.tick
+                    val tick = backdropState!!.controller.tick
                     val shader = runtimeShader!!
 
                     val tx = if (touchOffset == Offset.Zero) size.width * 0.30f else touchOffset.x
@@ -411,18 +448,15 @@ fun LiquidGlassSurface(
                     shader.setFloatUniform("specularStrength", specularStrength)
                     shader.setFloatUniform("isDarkMode", if (isDark) 1.0f else 0.0f)
 
-                    val blurEffect = AndroidRenderEffect.createBlurEffect(
-                        blurPx.coerceAtLeast(1f),
-                        blurPx.coerceAtLeast(1f),
-                        Shader.TileMode.CLAMP
-                    )
                     val shaderEffect = AndroidRenderEffect.createRuntimeShaderEffect(shader, "content")
                     localGlassLayer.renderEffect = AndroidRenderEffect
-                        .createChainEffect(shaderEffect, blurEffect)
+                        .createChainEffect(shaderEffect, cachedBlurEffect!!)
                         .asComposeRenderEffect()
 
+                    val relLeft = boundsInRoot.left - backdropState.hostOriginInRoot.x
+                    val relTop = boundsInRoot.top - backdropState.hostOriginInRoot.y
                     localGlassLayer.record {
-                        translate(left = -boundsInRoot.left, top = -boundsInRoot.top) {
+                        translate(left = -relLeft, top = -relTop) {
                             drawLayer(backdropState.layer)
                         }
                     }
@@ -445,7 +479,6 @@ fun LiquidGlassSurface(
 
 /**
  * Translucent layered inner card inside a LiquidGlassSurface bottom sheet.
- * Avoids flat opaque white blocks so the floating sheet retains airy optical depth.
  */
 @Composable
 fun GlassInnerTile(
@@ -493,7 +526,8 @@ fun GlassInnerTile(
 
 /**
  * "Press" primitive from bilalgursen/liquid-glass:
- * Crystal glass button with spring swell, touch specular hotspot, and crisp tactile haptic.
+ * Crystal glass button with spring swell, passive touch-hotspot tracking (non-conflicting with clickable),
+ * and crisp tactile haptic.
  */
 @Composable
 fun GlassPressButton(
@@ -532,12 +566,12 @@ fun GlassPressButton(
                 scaleY = scale
             }
             .pointerInput(Unit) {
-                detectTapGestures(
-                    onPress = { offset ->
-                        lastTouch = offset
-                        tryAwaitRelease()
-                    }
-                )
+                // Observe finger touch coordinates passively (requireUnconsumed = false) so clickable works uninterrupted
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    lastTouch = down.position
+                    waitForUpOrCancellation()
+                }
             }
             .clickable(
                 interactionSource = interactionSource,
@@ -746,7 +780,7 @@ fun GlassSlideToNavigate(
                     overflow = TextOverflow.Ellipsis
                 )
                 Icon(
-                    imageVector = Icons.Rounded.ChevronRight,
+                    imageVector = TripIcons.ChevronRight,
                     contentDescription = null,
                     tint = if (isDark) Color.White.copy(alpha = 0.65f) else Color(0xFF0F172A).copy(alpha = 0.52f),
                     modifier = Modifier.size(18.dp)
@@ -796,7 +830,7 @@ fun GlassSlideToNavigate(
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Navigation,
+                    imageVector = TripIcons.Navigation,
                     contentDescription = "滑动导航",
                     tint = Color.White,
                     modifier = Modifier.size(22.dp)

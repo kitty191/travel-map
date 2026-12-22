@@ -8,7 +8,6 @@ import android.os.Build
 import android.widget.Toast
 import com.tripmap.app.model.LatLngPoint
 import com.tripmap.app.model.TransportMode
-import java.net.URLEncoder
 import java.security.MessageDigest
 
 object AmapNavigationLauncher {
@@ -23,8 +22,8 @@ object AmapNavigationLauncher {
         toName: String,
         mode: TransportMode
     ) {
-        val encFrom = URLEncoder.encode(fromName, "UTF-8")
-        val encTo = URLEncoder.encode(toName, "UTF-8")
+        val encFrom = Uri.encode(fromName)
+        val encTo = Uri.encode(toName)
         val schemeUri = "amapuri://route/plan/?sourceApplication=TripMap" +
             "&slat=${fromPoint.lat}&slon=${fromPoint.lng}&sname=$encFrom" +
             "&dlat=${toPoint.lat}&dlon=${toPoint.lng}&dname=$encTo" +

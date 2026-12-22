@@ -14,8 +14,8 @@ val localProperties = Properties().apply {
     }
 }
 
-val amapAndroidKey = (localProperties.getProperty("AMAP_ANDROID_KEY") ?: "").trim()
-val amapWebServiceKey = (localProperties.getProperty("AMAP_WEB_SERVICE_KEY") ?: "").trim()
+val amapAndroidKey = (localProperties.getProperty("AMAP_ANDROID_KEY") ?: "").trim().replace("\"", "")
+val amapWebServiceKey = (localProperties.getProperty("AMAP_WEB_SERVICE_KEY") ?: "").trim().replace("\"", "")
 
 android {
     namespace = "com.tripmap.app"
@@ -39,7 +39,8 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -80,7 +81,7 @@ dependencies {
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.material:material-icons-extended")
+    implementation("androidx.compose.material:material-icons-core")
 
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")

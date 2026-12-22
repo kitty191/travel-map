@@ -1,0 +1,371 @@
+package com.tripmap.app.ui.sections
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.tripmap.app.engine.ScheduleCalculator
+import com.tripmap.app.engine.StopSchedule
+import com.tripmap.app.model.ComputedLeg
+import com.tripmap.app.model.TransportMode
+import com.tripmap.app.ui.components.ActionOutlinePill
+import com.tripmap.app.ui.components.NavPillButton
+import com.tripmap.app.ui.components.SoftActionChip
+import com.tripmap.app.ui.components.TransportModeLens
+import com.tripmap.app.ui.components.TripIcons
+import com.tripmap.app.ui.glass.GlassInnerTile
+import com.tripmap.app.ui.glass.GlassPalette
+
+@Composable
+fun TimelineLegCard(
+    leg: ComputedLeg,
+    palette: GlassPalette,
+    isFocused: Boolean,
+    onSelectMode: (TransportMode) -> Unit,
+    onOpenDetail: () -> Unit,
+    onLaunchNav: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .width(54.dp)
+                .height(74.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(2.5.dp)
+                    .height(74.dp)
+                    .clip(CircleShape)
+                    .background(palette.accentBlue.copy(alpha = if (isFocused) 0.90f else 0.34f))
+            )
+        }
+
+        GlassInnerTile(
+            palette = palette,
+            cornerRadius = 18.dp,
+            accentHighlight = if (isFocused) palette.accentBlue else null,
+            modifier = Modifier
+                .weight(1f)
+                .clickable { onOpenDetail() }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            text = ScheduleCalculator.formatDurationMinutes(leg.durationSec),
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.textPrimary
+                        )
+                        Text(
+                            text = "· ${ScheduleCalculator.formatDistance(leg.distanceMeters)} · ${leg.summary}",
+                            fontSize = 12.sp,
+                            color = palette.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    NavPillButton(color = palette.accentBlue, onClick = onLaunchNav)
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TransportModeLens(
+                        selected = leg.mode,
+                        accentColor = palette.accentBlue,
+                        isDark = palette.isDark,
+                        onSelect = onSelectMode
+                    )
+                    Text(
+                        text = "换乘详情 ›",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.accentBlue
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun TimelineStopRow(
+    stopSchedule: StopSchedule,
+    palette: GlassPalette,
+    isFirst: Boolean,
+    isLast: Boolean,
+    isPendingTime: Boolean,
+    isExpanded: Boolean,
+    canDelete: Boolean,
+    onToggleExpand: () -> Unit,
+    onSetStayMinutes: (Int) -> Unit,
+    onAdjustStay: (Int) -> Unit,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val nodeColor = if (isFirst) palette.accentRose else palette.accentBlue
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Top
+    ) {
+        Column(
+            modifier = Modifier
+                .width(54.dp)
+                .padding(top = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = if (isPendingTime) "--:--" else ScheduleCalculator.formatMinuteOfDay(stopSchedule.arriveMinute),
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = palette.textPrimary,
+                style = TextStyle(fontFeatureSettings = "tnum")
+            )
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(nodeColor)
+                    .border(1.5.dp, Color.White.copy(alpha = 0.85f), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (isFirst) "★" else "${stopSchedule.index + 1}",
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+            }
+            Text(
+                text = if (isPendingTime) "--:--" else ScheduleCalculator.formatMinuteOfDay(stopSchedule.leaveMinute),
+                fontSize = 11.sp,
+                color = palette.textMuted,
+                style = TextStyle(fontFeatureSettings = "tnum")
+            )
+        }
+
+        GlassInnerTile(
+            palette = palette,
+            cornerRadius = 20.dp,
+            accentHighlight = if (isFirst) palette.accentRose else null,
+            modifier = Modifier
+                .weight(1f)
+                .clickable { onToggleExpand() }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = stopSchedule.stop.name,
+                                fontSize = 15.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = palette.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (isFirst) {
+                                Text(
+                                    text = "会合点",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = palette.accentRose,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(palette.accentRose.copy(alpha = 0.14f))
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        if (stopSchedule.stop.note.isNotBlank()) {
+                            Text(
+                                text = stopSchedule.stop.note,
+                                fontSize = 12.sp,
+                                color = palette.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        } else {
+                            Text(
+                                text = stopSchedule.stop.address,
+                                fontSize = 11.5.sp,
+                                color = palette.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        val stayLabel = if (stopSchedule.stop.stayMinutes >= 60) {
+                            val h = stopSchedule.stop.stayMinutes / 60
+                            val m = stopSchedule.stop.stayMinutes % 60
+                            if (m == 0) "${h}h" else "${h}h${m}m"
+                        } else "${stopSchedule.stop.stayMinutes}m"
+                        Text(
+                            text = "玩 $stayLabel",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.accentBlue,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(palette.accentBlue.copy(alpha = 0.12f))
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                        Icon(
+                            imageVector = if (isExpanded) TripIcons.ExpandLess else TripIcons.ExpandMore,
+                            contentDescription = "展开编辑",
+                            tint = palette.textMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = isExpanded,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(top = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        HorizontalDivider(color = palette.divider)
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            listOf(30 to "30分", 60 to "1小时", 90 to "1.5h", 120 to "2小时", 180 to "3小时").forEach { (mins, text) ->
+                                val active = stopSchedule.stop.stayMinutes == mins
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(
+                                            if (active) palette.accentBlue
+                                            else palette.textPrimary.copy(alpha = 0.06f)
+                                        )
+                                        .clickable { onSetStayMinutes(mins) }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        text = text,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (active) Color.White else palette.textSecondary
+                                    )
+                                }
+                            }
+                            SoftActionChip("-15m", palette) { onAdjustStay(-15) }
+                            SoftActionChip("+15m", palette) { onAdjustStay(+15) }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (!isFirst) {
+                                ActionOutlinePill(
+                                    icon = TripIcons.ArrowUpward,
+                                    label = "上移",
+                                    palette = palette,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = onMoveUp
+                                )
+                            }
+                            if (!isLast) {
+                                ActionOutlinePill(
+                                    icon = TripIcons.ArrowDownward,
+                                    label = "下移",
+                                    palette = palette,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = onMoveDown
+                                )
+                            }
+                            if (canDelete) {
+                                ActionOutlinePill(
+                                    icon = TripIcons.DeleteOutline,
+                                    label = "移除",
+                                    palette = palette,
+                                    modifier = Modifier.weight(1f),
+                                    tint = Color(0xFFEF4444),
+                                    onClick = onDelete
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

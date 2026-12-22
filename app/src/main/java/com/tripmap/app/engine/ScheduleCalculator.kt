@@ -2,9 +2,11 @@ package com.tripmap.app.engine
 
 import com.tripmap.app.model.ComputedLeg
 import com.tripmap.app.model.TimeScheduleMode
+import com.tripmap.app.model.TransportMode
 import com.tripmap.app.model.Traveler
 import com.tripmap.app.model.Trip
 import com.tripmap.app.model.TripStop
+import java.util.Locale
 import kotlin.math.ceil
 
 data class TravelerSchedule(
@@ -34,7 +36,9 @@ data class TripScheduleResult(
     val latestTravelerName: String?,
     val totalEndMinute: Int,
     val totalSharedDistanceMeters: Int,
-    val totalEstimatedCostYuan: Double
+    val totalEstimatedCostYuan: Double,
+    val perPersonEstimatedCostYuan: Double = totalEstimatedCostYuan,
+    val hasPendingLegs: Boolean = false
 )
 
 object ScheduleCalculator {
@@ -51,7 +55,9 @@ object ScheduleCalculator {
                 latestTravelerName = null,
                 totalEndMinute = trip.targetMeetMinuteOfDay,
                 totalSharedDistanceMeters = 0,
-                totalEstimatedCostYuan = 0.0
+                totalEstimatedCostYuan = 0.0,
+                perPersonEstimatedCostYuan = 0.0,
+                hasPendingLegs = false
             )
         }
 
@@ -95,10 +101,11 @@ object ScheduleCalculator {
             )
         }
 
+        val travelerCount = trip.travelers.size.coerceAtLeast(1)
         val stopSchedules = mutableListOf<StopSchedule>()
         var currentArrive = meetMinute
         var totalSharedDist = 0
-        var totalCost = travelerSchedules.sumOf { it.leg?.costYuan ?: 0.0 }
+        var totalGroupCost = travelerSchedules.sumOf { it.leg?.costYuan ?: 0.0 }
 
         trip.stops.forEachIndexed { idx, stop ->
             val incomingLeg = if (idx == 0) {
@@ -112,7 +119,7 @@ object ScheduleCalculator {
                 val travelMin = incomingLeg?.let { ceil(it.durationSec / 60.0).toInt().coerceAtLeast(1) } ?: 15
                 currentArrive = stopSchedules[idx - 1].leaveMinute + travelMin
                 totalSharedDist += incomingLeg?.distanceMeters ?: 0
-                totalCost += incomingLeg?.costYuan ?: 0.0
+                totalGroupCost += computeSharedGroupLegCost(incomingLeg, travelerCount)
             }
 
             val leave = currentArrive + stop.stayMinutes
@@ -127,6 +134,9 @@ object ScheduleCalculator {
             )
         }
 
+        val hasPendingLegs = travelerSchedules.any { it.leg == null } ||
+            stopSchedules.drop(1).any { it.incomingLeg == null }
+
         return TripScheduleResult(
             travelerSchedules = travelerSchedules,
             stopSchedules = stopSchedules,
@@ -136,8 +146,19 @@ object ScheduleCalculator {
             latestTravelerName = travelerSchedules.firstOrNull { it.isLatest }?.traveler?.name,
             totalEndMinute = stopSchedules.lastOrNull()?.leaveMinute ?: meetMinute,
             totalSharedDistanceMeters = totalSharedDist,
-            totalEstimatedCostYuan = totalCost
+            totalEstimatedCostYuan = totalGroupCost,
+            perPersonEstimatedCostYuan = totalGroupCost / travelerCount,
+            hasPendingLegs = hasPendingLegs
         )
+    }
+
+    private fun computeSharedGroupLegCost(leg: ComputedLeg?, travelerCount: Int): Double {
+        if (leg == null || leg.costYuan <= 0.0) return 0.0
+        return when (leg.mode) {
+            TransportMode.TRANSIT, TransportMode.RIDING -> leg.costYuan * travelerCount
+            TransportMode.DRIVING -> leg.costYuan * ceil(travelerCount / 4.0).coerceAtLeast(1.0)
+            TransportMode.WALKING -> 0.0
+        }
     }
 
     fun formatMinuteOfDay(minuteOfDay: Int): String {
@@ -149,7 +170,7 @@ object ScheduleCalculator {
             minuteOfDay < 0 -> "前一天 "
             else -> ""
         }
-        return "$prefix%02d:%02d".format(h, m)
+        return String.format(Locale.US, "%s%02d:%02d", prefix, h, m)
     }
 
     fun formatDurationMinutes(seconds: Int): String {
@@ -165,7 +186,7 @@ object ScheduleCalculator {
 
     fun formatDistance(meters: Int): String {
         return if (meters >= 1000) {
-            String.format("%.1f km", meters / 1000.0)
+            String.format(Locale.US, "%.1f km", meters / 1000.0)
         } else {
             "${meters} m"
         }

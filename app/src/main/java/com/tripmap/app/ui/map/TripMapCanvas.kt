@@ -6,11 +6,9 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -40,13 +38,14 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.amap.api.maps.AMap
 import com.amap.api.maps.CameraUpdateFactory
 import com.amap.api.maps.TextureMapView
+import com.amap.api.maps.model.BitmapDescriptor
 import com.amap.api.maps.model.CameraPosition
 import com.amap.api.maps.model.LatLng
 import com.amap.api.maps.model.LatLngBounds
@@ -66,10 +65,10 @@ import kotlin.math.sin
 
 /**
  * Commercial-grade Dual Map Canvas:
- * - Real AMap TextureMapView (with Daylight/Night mode, 3D buildings, custom retina glass pins)
+ * - Real AMap TextureMapView (Daylight/Night mode, 3D buildings, cached custom retina glass pins)
  *   automatically activates once AMAP_ANDROID_KEY is set in local.properties.
- * - Stylized Cartographic Guangzhou Vector Canvas (Daylight & Luminous Midnight themes) with
- *   Pearl River waterways, bridges, curved expressways, directional route arrows, and pill callouts.
+ * - Stylized Cartographic Vector Canvas (Daylight & Luminous Midnight themes) with Guangzhou waterways
+ *   for Guangzhou trips and clean generic cartographic grid for other cities.
  */
 @Composable
 fun TripMapCanvas(
@@ -137,7 +136,25 @@ private fun RealAmapTextureLayer(
     val mapView = remember { TextureMapView(context) }
     var aMapRef by remember { mutableStateOf<AMap?>(null) }
 
+    // Cache generated retina marker icons so overlay updates don't churn ARGB_8888 Bitmaps
+    val markerIconCache = remember {
+        object : LinkedHashMap<String, BitmapDescriptor>(32, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, BitmapDescriptor>?): Boolean {
+                return size > 64
+            }
+        }
+    }
+
     DisposableEffect(lifecycleOwner, mapView) {
+        var isDestroyed = false
+        fun safeDestroy() {
+            if (!isDestroyed) {
+                isDestroyed = true
+                runCatching { mapView.onPause() }
+                runCatching { mapView.onDestroy() }
+            }
+        }
+
         mapView.onCreate(null)
         val aMap = mapView.map
         aMapRef = aMap
@@ -164,18 +181,19 @@ private fun RealAmapTextureLayer(
         }
 
         val observer = LifecycleEventObserver { _, event ->
+            if (isDestroyed) return@LifecycleEventObserver
             when (event) {
-                Lifecycle.Event.ON_RESUME -> mapView.onResume()
-                Lifecycle.Event.ON_PAUSE -> mapView.onPause()
-                Lifecycle.Event.ON_DESTROY -> mapView.onDestroy()
+                Lifecycle.Event.ON_RESUME -> runCatching { mapView.onResume() }
+                Lifecycle.Event.ON_PAUSE -> runCatching { mapView.onPause() }
+                Lifecycle.Event.ON_DESTROY -> safeDestroy()
                 else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            mapView.onPause()
-            mapView.onDestroy()
+            markerIconCache.clear()
+            safeDestroy()
         }
     }
 
@@ -185,15 +203,14 @@ private fun RealAmapTextureLayer(
         onMapCameraMoved()
     }
 
-    LaunchedEffect(trip, legsById, selectedTravelerId, selectedLegId, isDarkMap, recenterNonce, bottomSheetFraction, aMapRef) {
+    // Effect 1: Draw markers & polylines (does NOT depend on bottomSheetFraction or recenterNonce!)
+    LaunchedEffect(trip, legsById, schedule, selectedTravelerId, selectedLegId, isDarkMap, aMapRef) {
         val aMap = aMapRef ?: return@LaunchedEffect
         aMap.clear()
 
-        val boundsBuilder = LatLngBounds.Builder()
-        var pointCount = 0
         val hasFocus = selectedTravelerId != null || selectedLegId != null
 
-        // Traveler approach routes (dashed colored polylines + retina custom avatar pins)
+        // Traveler approach routes (dashed colored polylines + cached custom avatar pins)
         trip.travelers.forEach { traveler ->
             val firstStop = trip.stops.firstOrNull()
             val legKey = firstStop?.let { trip.approachLegKey(traveler.id, it.id) }
@@ -220,14 +237,18 @@ private fun RealAmapTextureLayer(
             }
 
             val originLatLng = LatLng(traveler.origin.point.lat, traveler.origin.point.lng)
-            val icon = MapMarkerBitmapFactory.createTravelerMarker(
-                context = context,
-                initial = traveler.name,
-                caption = "${traveler.name}·${traveler.origin.name}",
-                colorArgb = (0xFF shl 24) or (traveler.colorHex.toInt() and 0x00FFFFFF),
-                isFocused = focused,
-                isDark = isDarkMap
-            )
+            val caption = "${traveler.name}·${traveler.origin.name}"
+            val iconCacheKey = "t:${traveler.name.take(1)}|$caption|${traveler.colorHex}|$focused|$isDarkMap"
+            val icon = markerIconCache.getOrPut(iconCacheKey) {
+                MapMarkerBitmapFactory.createTravelerMarker(
+                    context = context,
+                    initial = traveler.name,
+                    caption = caption,
+                    colorArgb = (0xFF shl 24) or (traveler.colorHex.toInt() and 0x00FFFFFF),
+                    isFocused = focused,
+                    isDark = isDarkMap
+                )
+            }
             val marker = aMap.addMarker(
                 MarkerOptions()
                     .position(originLatLng)
@@ -235,11 +256,6 @@ private fun RealAmapTextureLayer(
                     .icon(icon)
             )
             marker?.`object` = "trav:${traveler.id}"
-
-            if (focused) {
-                boundsBuilder.include(originLatLng)
-                pointCount++
-            }
         }
 
         // Shared multi-waypoint routes (glowing solid cobalt/cyan ribbon)
@@ -262,7 +278,10 @@ private fun RealAmapTextureLayer(
                         PolylineOptions()
                             .addAll(pts)
                             .width(24f)
-                            .color(if (isDarkMap) AndroidColor.argb(120, 56, 189, 248) else AndroidColor.argb(220, 255, 255, 255))
+                            .color(
+                                if (isDarkMap) AndroidColor.argb(120, 56, 189, 248)
+                                else AndroidColor.argb(220, 255, 255, 255)
+                            )
                     )
                 }
                 aMap.addPolyline(
@@ -277,40 +296,99 @@ private fun RealAmapTextureLayer(
         // Custom glass pill stop markers
         schedule.stopSchedules.forEach { stopSched ->
             val latLng = LatLng(stopSched.stop.point.lat, stopSched.stop.point.lng)
-            val eta = ScheduleCalculator.formatMinuteOfDay(stopSched.arriveMinute)
-            val icon = MapMarkerBitmapFactory.createStopMarker(
-                context = context,
-                orderNumber = stopSched.index + 1,
-                name = stopSched.stop.name,
-                etaText = eta,
-                isMeetPoint = stopSched.index == 0,
-                isDark = isDarkMap
-            )
+            val eta = if (schedule.hasPendingLegs && stopSched.index > 0 && stopSched.incomingLeg == null) {
+                "--:--"
+            } else {
+                ScheduleCalculator.formatMinuteOfDay(stopSched.arriveMinute)
+            }
+            val isMeet = stopSched.index == 0
+            val iconCacheKey = "s:${stopSched.index + 1}|${stopSched.stop.name}|$eta|$isMeet|$isDarkMap"
+            val icon = markerIconCache.getOrPut(iconCacheKey) {
+                MapMarkerBitmapFactory.createStopMarker(
+                    context = context,
+                    orderNumber = stopSched.index + 1,
+                    name = stopSched.stop.name,
+                    etaText = eta,
+                    isMeetPoint = isMeet,
+                    isDark = isDarkMap
+                )
+            }
             aMap.addMarker(
                 MarkerOptions()
                     .position(latLng)
                     .anchor(0.5f, 0.94f)
                     .icon(icon)
             )
-            boundsBuilder.include(latLng)
-            pointCount++
-        }
-
-        if (pointCount >= 2) {
-            val bottomPadding = (mapView.height * bottomSheetFraction).toInt().coerceAtLeast(180)
-            runCatching {
-                aMap.animateCamera(
-                    CameraUpdateFactory.newLatLngBoundsRect(
-                        boundsBuilder.build(),
-                        105,
-                        105,
-                        240,
-                        bottomPadding + 70
-                    )
-                )
-            }
         }
         onMapCameraMoved()
+    }
+
+    // Effect 2: Camera framing ONLY on trip change, focus selection, or explicit recenter button
+    LaunchedEffect(trip.id, trip.stops.size, trip.travelers.size, selectedTravelerId, selectedLegId, recenterNonce, aMapRef) {
+        val aMap = aMapRef ?: return@LaunchedEffect
+        val focusPoints = buildList<LatLng> {
+            when {
+                selectedLegId != null -> {
+                    val leg = legsById[selectedLegId]
+                    if (leg != null) {
+                        add(LatLng(leg.fromPoint.lat, leg.fromPoint.lng))
+                        add(LatLng(leg.toPoint.lat, leg.toPoint.lng))
+                        leg.polyline.forEach { add(LatLng(it.lat, it.lng)) }
+                    }
+                }
+                selectedTravelerId != null -> {
+                    val traveler = trip.travelers.firstOrNull { it.id == selectedTravelerId }
+                    val firstStop = trip.stops.firstOrNull()
+                    if (traveler != null) {
+                        add(LatLng(traveler.origin.point.lat, traveler.origin.point.lng))
+                        if (firstStop != null) {
+                            add(LatLng(firstStop.point.lat, firstStop.point.lng))
+                            legsById[trip.approachLegKey(traveler.id, firstStop.id)]?.polyline?.forEach {
+                                add(LatLng(it.lat, it.lng))
+                            }
+                        }
+                    }
+                }
+            }
+            if (isEmpty()) {
+                trip.travelers.forEach { add(LatLng(it.origin.point.lat, it.origin.point.lng)) }
+                trip.stops.forEach { add(LatLng(it.point.lat, it.point.lng)) }
+            }
+        }
+
+        if (focusPoints.isEmpty()) return@LaunchedEffect
+
+        mapView.post {
+            val viewW = mapView.width
+            val viewH = mapView.height
+            if (viewW <= 0 || viewH <= 0) return@post
+
+            runCatching {
+                if (focusPoints.size == 1) {
+                    aMap.animateCamera(CameraUpdateFactory.newLatLngZoom(focusPoints.first(), 14f))
+                } else {
+                    val boundsBuilder = LatLngBounds.Builder()
+                    focusPoints.forEach { boundsBuilder.include(it) }
+
+                    // Clamp paddings strictly inside MapView dimensions so EXPANDED sheet never throws
+                    val sidePad = 96.coerceAtMost((viewW * 0.18f).toInt())
+                    val topPad = 220.coerceAtMost((viewH * 0.24f).toInt())
+                    val desiredBottom = (viewH * bottomSheetFraction.coerceAtMost(0.56f)).toInt() + 56
+                    val maxBottom = (viewH - topPad - (viewH * 0.22f).toInt()).coerceAtLeast(80)
+                    val bottomPad = desiredBottom.coerceIn(80, maxBottom)
+
+                    aMap.animateCamera(
+                        CameraUpdateFactory.newLatLngBoundsRect(
+                            boundsBuilder.build(),
+                            sidePad,
+                            sidePad,
+                            topPad,
+                            bottomPad
+                        )
+                    )
+                }
+            }
+        }
     }
 
     AndroidView(
@@ -336,12 +414,10 @@ private fun CartographicDemoMapCanvas(
     var zoom by remember { mutableFloatStateOf(1.0f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
 
-    LaunchedEffect(recenterNonce) {
-        if (recenterNonce > 0) {
-            zoom = 1.0f
-            panOffset = Offset.Zero
-            onMapCameraMoved()
-        }
+    LaunchedEffect(recenterNonce, trip.id) {
+        zoom = 1.0f
+        panOffset = Offset.Zero
+        onMapCameraMoved()
     }
 
     // Subtle animated route dash flow
@@ -381,6 +457,7 @@ private fun CartographicDemoMapCanvas(
         }
     }
 
+    val isGuangzhouCity = remember(trip.city) { trip.city.contains("广州") }
     var lastCanvasSize by remember { mutableStateOf(Offset(1080f, 2200f)) }
 
     val mapBgBrush = remember(isDarkMap) {
@@ -459,112 +536,146 @@ private fun CartographicDemoMapCanvas(
                 return Offset(originScreen.x + dx, originScreen.y + dy)
             }
 
-            // 1. Layered Cartographic Parklands (Yuexiu Hill, Baiyun Foothills, Zhujiang Green Axis, Haizhu Wetland)
             val parkOuter = if (isDarkMap) Color(0xFF103730) else Color(0xFFCCEAD6)
             val parkInner = if (isDarkMap) Color(0xFF144B3F) else Color(0xFFB3E2C4)
-            drawLayeredPark(project(LatLngPoint(23.1404, 113.2647)), 54f * zoom * density * 0.45f, parkOuter, parkInner)
-            drawLayeredPark(project(LatLngPoint(23.1240, 113.2310)), 34f * zoom * density * 0.45f, parkOuter, parkInner)
-            drawLayeredPark(project(LatLngPoint(23.1190, 113.3242)), 38f * zoom * density * 0.45f, parkOuter, parkInner)
-            drawLayeredPark(project(LatLngPoint(23.0810, 113.3080)), 62f * zoom * density * 0.45f, parkOuter, parkInner)
-            drawLayeredPark(project(LatLngPoint(23.1680, 113.2980)), 76f * zoom * density * 0.45f, parkOuter, parkInner)
-
-            // 2. Pearl River (珠江前航道 + 后航道 + 白鹅潭)
-            val riverMain = listOf(
-                LatLngPoint(23.148, 113.214),
-                LatLngPoint(23.124, 113.229),
-                LatLngPoint(23.106, 113.237),
-                LatLngPoint(23.107, 113.252),
-                LatLngPoint(23.113, 113.272),
-                LatLngPoint(23.111, 113.298),
-                LatLngPoint(23.112, 113.324),
-                LatLngPoint(23.109, 113.356),
-                LatLngPoint(23.102, 113.395)
-            ).map(::project)
-            val riverSouth = listOf(
-                LatLngPoint(23.106, 113.237),
-                LatLngPoint(23.089, 113.249),
-                LatLngPoint(23.073, 113.268),
-                LatLngPoint(23.066, 113.306),
-                LatLngPoint(23.079, 113.354)
-            ).map(::project)
-
-            val riverOuter = if (isDarkMap) Color(0xFF0E3A5D) else Color(0xFF93D5FA)
-            val riverCore = if (isDarkMap) Color(0xFF155E8A) else Color(0xFFBBE6FE)
-            drawOrganicRibbon(riverMain, 24f * zoom * density * 0.45f, riverOuter)
-            drawOrganicRibbon(riverMain, 13f * zoom * density * 0.45f, riverCore)
-            drawOrganicRibbon(riverSouth, 19f * zoom * density * 0.45f, riverOuter)
-            drawOrganicRibbon(riverSouth, 10f * zoom * density * 0.45f, riverCore)
-
-            // Ersha Island (二沙岛) nestled inside Pearl River
-            drawLayeredPark(project(LatLngPoint(23.1088, 113.3060)), 14f * zoom * density * 0.45f, parkInner, parkOuter)
-
-            // 3. Curved Guangzhou Arterial Highways & Inner Ring Expressway
             val majorRoad = if (isDarkMap) Color(0xFF283B55) else Color(0xFFFFFFFF)
             val highwayWarm = if (isDarkMap) Color(0xFF3E4C66) else Color(0xFFFCE6B8)
             val minorRoad = if (isDarkMap) Color(0xFF1B2B41) else Color(0xFFDDE4EE)
 
-            // Subtle urban block network
+            // Subtle urban block network around active trip center
             for (g in -5..5) {
                 val latL = centerPoint.lat + g * 0.014
-                drawLine(minorRoad, project(LatLngPoint(latL, centerPoint.lng - 0.18)), project(LatLngPoint(latL, centerPoint.lng + 0.18)), strokeWidth = 1.6f * zoom * density * 0.45f)
+                drawLine(
+                    minorRoad,
+                    project(LatLngPoint(latL, centerPoint.lng - 0.18)),
+                    project(LatLngPoint(latL, centerPoint.lng + 0.18)),
+                    strokeWidth = 1.6f * zoom * density * 0.45f
+                )
                 val lngL = centerPoint.lng + g * 0.016
-                drawLine(minorRoad, project(LatLngPoint(centerPoint.lat - 0.18, lngL)), project(LatLngPoint(centerPoint.lat + 0.18, lngL)), strokeWidth = 1.6f * zoom * density * 0.45f)
+                drawLine(
+                    minorRoad,
+                    project(LatLngPoint(centerPoint.lat - 0.18, lngL)),
+                    project(LatLngPoint(centerPoint.lat + 0.18, lngL)),
+                    strokeWidth = 1.6f * zoom * density * 0.45f
+                )
             }
 
-            // Inner Ring Road loop (内环路)
-            val innerRing = listOf(
-                LatLngPoint(23.140, 113.246),
-                LatLngPoint(23.142, 113.285),
-                LatLngPoint(23.132, 113.314),
-                LatLngPoint(23.104, 113.312),
-                LatLngPoint(23.095, 113.275),
-                LatLngPoint(23.104, 113.244),
-                LatLngPoint(23.128, 113.238),
-                LatLngPoint(23.140, 113.246)
-            ).map(::project)
-            drawOrganicRibbon(innerRing, 6.5f * zoom * density * 0.45f, highwayWarm)
+            if (isGuangzhouCity) {
+                // Guangzhou cartographic backdrop: parklands, Pearl River, Inner Ring & districts
+                drawLayeredPark(project(LatLngPoint(23.1404, 113.2647)), 54f * zoom * density * 0.45f, parkOuter, parkInner)
+                drawLayeredPark(project(LatLngPoint(23.1240, 113.2310)), 34f * zoom * density * 0.45f, parkOuter, parkInner)
+                drawLayeredPark(project(LatLngPoint(23.1190, 113.3242)), 38f * zoom * density * 0.45f, parkOuter, parkInner)
+                drawLayeredPark(project(LatLngPoint(23.0810, 113.3080)), 62f * zoom * density * 0.45f, parkOuter, parkInner)
+                drawLayeredPark(project(LatLngPoint(23.1680, 113.2980)), 76f * zoom * density * 0.45f, parkOuter, parkInner)
 
-            // Zhongshan Ave & Guangzhou Ave & Liede Bridge axes
-            val zhongshanAve = listOf(
-                LatLngPoint(23.125, 113.218),
-                LatLngPoint(23.126, 113.268),
-                LatLngPoint(23.131, 113.325),
-                LatLngPoint(23.133, 113.375)
-            ).map(::project)
-            val gzAve = listOf(
-                LatLngPoint(23.172, 113.316),
-                LatLngPoint(23.132, 113.315),
-                LatLngPoint(23.096, 113.314),
-                LatLngPoint(23.055, 113.316)
-            ).map(::project)
-            val liedeAxis = listOf(
-                LatLngPoint(23.155, 113.326),
-                LatLngPoint(23.120, 113.326),
-                LatLngPoint(23.092, 113.325)
-            ).map(::project)
-            drawOrganicRibbon(zhongshanAve, 5.2f * zoom * density * 0.45f, majorRoad)
-            drawOrganicRibbon(gzAve, 5.2f * zoom * density * 0.45f, majorRoad)
-            drawOrganicRibbon(liedeAxis, 4.4f * zoom * density * 0.45f, majorRoad)
+                val riverMain = listOf(
+                    LatLngPoint(23.148, 113.214),
+                    LatLngPoint(23.124, 113.229),
+                    LatLngPoint(23.106, 113.237),
+                    LatLngPoint(23.107, 113.252),
+                    LatLngPoint(23.113, 113.272),
+                    LatLngPoint(23.111, 113.298),
+                    LatLngPoint(23.112, 113.324),
+                    LatLngPoint(23.109, 113.356),
+                    LatLngPoint(23.102, 113.395)
+                ).map(::project)
+                val riverSouth = listOf(
+                    LatLngPoint(23.106, 113.237),
+                    LatLngPoint(23.089, 113.249),
+                    LatLngPoint(23.073, 113.268),
+                    LatLngPoint(23.066, 113.306),
+                    LatLngPoint(23.079, 113.354)
+                ).map(::project)
 
-            // District Watermark Labels
-            drawContext.canvas.nativeCanvas.apply {
-                districtPaint.color = if (isDarkMap) AndroidColor.argb(85, 148, 163, 184) else AndroidColor.argb(95, 71, 85, 105)
-                districtPaint.textSize = 11f * density
-                val districts = listOf(
-                    "荔湾西关" to LatLngPoint(23.120, 113.235),
-                    "越秀" to LatLngPoint(23.133, 113.274),
-                    "珠江新城" to LatLngPoint(23.124, 113.326),
-                    "海珠" to LatLngPoint(23.094, 113.288)
+                val riverOuter = if (isDarkMap) Color(0xFF0E3A5D) else Color(0xFF93D5FA)
+                val riverCore = if (isDarkMap) Color(0xFF155E8A) else Color(0xFFBBE6FE)
+                drawOrganicRibbon(riverMain, 24f * zoom * density * 0.45f, riverOuter)
+                drawOrganicRibbon(riverMain, 13f * zoom * density * 0.45f, riverCore)
+                drawOrganicRibbon(riverSouth, 19f * zoom * density * 0.45f, riverOuter)
+                drawOrganicRibbon(riverSouth, 10f * zoom * density * 0.45f, riverCore)
+
+                drawLayeredPark(project(LatLngPoint(23.1088, 113.3060)), 14f * zoom * density * 0.45f, parkInner, parkOuter)
+
+                val innerRing = listOf(
+                    LatLngPoint(23.140, 113.246),
+                    LatLngPoint(23.142, 113.285),
+                    LatLngPoint(23.132, 113.314),
+                    LatLngPoint(23.104, 113.312),
+                    LatLngPoint(23.095, 113.275),
+                    LatLngPoint(23.104, 113.244),
+                    LatLngPoint(23.128, 113.238),
+                    LatLngPoint(23.140, 113.246)
+                ).map(::project)
+                drawOrganicRibbon(innerRing, 6.5f * zoom * density * 0.45f, highwayWarm)
+
+                val zhongshanAve = listOf(
+                    LatLngPoint(23.125, 113.218),
+                    LatLngPoint(23.126, 113.268),
+                    LatLngPoint(23.131, 113.325),
+                    LatLngPoint(23.133, 113.375)
+                ).map(::project)
+                val gzAve = listOf(
+                    LatLngPoint(23.172, 113.316),
+                    LatLngPoint(23.132, 113.315),
+                    LatLngPoint(23.096, 113.314),
+                    LatLngPoint(23.055, 113.316)
+                ).map(::project)
+                val liedeAxis = listOf(
+                    LatLngPoint(23.155, 113.326),
+                    LatLngPoint(23.120, 113.326),
+                    LatLngPoint(23.092, 113.325)
+                ).map(::project)
+                drawOrganicRibbon(zhongshanAve, 5.2f * zoom * density * 0.45f, majorRoad)
+                drawOrganicRibbon(gzAve, 5.2f * zoom * density * 0.45f, majorRoad)
+                drawOrganicRibbon(liedeAxis, 4.4f * zoom * density * 0.45f, majorRoad)
+
+                drawContext.canvas.nativeCanvas.apply {
+                    districtPaint.color = if (isDarkMap) AndroidColor.argb(85, 148, 163, 184) else AndroidColor.argb(95, 71, 85, 105)
+                    districtPaint.textSize = 11f * density
+                    val districts = listOf(
+                        "荔湾西关" to LatLngPoint(23.120, 113.235),
+                        "越秀" to LatLngPoint(23.133, 113.274),
+                        "珠江新城" to LatLngPoint(23.124, 113.326),
+                        "海珠" to LatLngPoint(23.094, 113.288)
+                    )
+                    districts.forEach { (name, coord) ->
+                        val pt = project(coord)
+                        drawText(name, pt.x, pt.y, districtPaint)
+                    }
+                }
+            } else {
+                // Clean generalized cartographic parks & arterial axes for non-Guangzhou cities
+                drawLayeredPark(project(LatLngPoint(centerPoint.lat + 0.024, centerPoint.lng - 0.025)), 52f * zoom * density * 0.45f, parkOuter, parkInner)
+                drawLayeredPark(project(LatLngPoint(centerPoint.lat - 0.022, centerPoint.lng + 0.028)), 44f * zoom * density * 0.45f, parkOuter, parkInner)
+                drawOrganicRibbon(
+                    listOf(
+                        LatLngPoint(centerPoint.lat, centerPoint.lng - 0.14),
+                        LatLngPoint(centerPoint.lat + 0.005, centerPoint.lng),
+                        LatLngPoint(centerPoint.lat - 0.004, centerPoint.lng + 0.14)
+                    ).map(::project),
+                    5.2f * zoom * density * 0.45f,
+                    majorRoad
                 )
-                districts.forEach { (name, coord) ->
-                    val pt = project(coord)
-                    drawText(name, pt.x, pt.y, districtPaint)
+                drawOrganicRibbon(
+                    listOf(
+                        LatLngPoint(centerPoint.lat - 0.14, centerPoint.lng),
+                        LatLngPoint(centerPoint.lat, centerPoint.lng + 0.006),
+                        LatLngPoint(centerPoint.lat + 0.14, centerPoint.lng - 0.005)
+                    ).map(::project),
+                    5.2f * zoom * density * 0.45f,
+                    highwayWarm
+                )
+                drawContext.canvas.nativeCanvas.apply {
+                    districtPaint.color = if (isDarkMap) AndroidColor.argb(85, 148, 163, 184) else AndroidColor.argb(95, 71, 85, 105)
+                    districtPaint.textSize = 12f * density
+                    val pt = project(centerPoint)
+                    drawText(trip.city, pt.x, pt.y, districtPaint)
                 }
             }
 
             val hasFocus = selectedTravelerId != null || selectedLegId != null
 
-            // 4. Traveler Approach Routes (animated dashed luminous ribbons)
+            // Traveler Approach Routes (animated dashed luminous ribbons)
             val firstStop = trip.stops.firstOrNull()
             trip.travelers.forEach { traveler ->
                 val legKey = firstStop?.let { trip.approachLegKey(traveler.id, it.id) }
@@ -601,7 +712,7 @@ private fun CartographicDemoMapCanvas(
                 }
             }
 
-            // 5. Shared Multi-Waypoint Route (glowing solid ribbon + directional chevrons)
+            // Shared Multi-Waypoint Route (glowing solid ribbon + directional chevrons)
             val sharedCoreColor = if (isDarkMap) Color(0xFF38BDF8) else Color(0xFF2563EB)
             for (i in 0 until trip.stops.lastIndex) {
                 val from = trip.stops[i]
@@ -628,7 +739,6 @@ private fun CartographicDemoMapCanvas(
                         style = Stroke(width = (if (focused) 11f else 6f) * density * 0.45f, cap = StrokeCap.Round, join = StrokeJoin.Round)
                     )
 
-                    // Midpoint directional arrow chevron
                     if (focused && pts.size >= 3) {
                         val midIdx = pts.size / 2
                         val pA = pts[midIdx - 1]
@@ -638,7 +748,7 @@ private fun CartographicDemoMapCanvas(
                 }
             }
 
-            // 6. Traveler Origin Orbs + Sleek Rounded Pill Callouts
+            // Traveler Origin Orbs + Sleek Rounded Pill Callouts
             trip.travelers.forEach { traveler ->
                 val focused = !hasFocus || selectedTravelerId == traveler.id
                 val pos = project(traveler.origin.point)
@@ -656,7 +766,6 @@ private fun CartographicDemoMapCanvas(
                     val iy = pos.y - (labelPaint.descent() + labelPaint.ascent()) / 2f
                     drawText(traveler.name.take(1), pos.x, iy, labelPaint)
 
-                    // Sleek pill tag above orb
                     val tag = "${traveler.name}·${traveler.origin.name.take(6)}"
                     labelPaint.textSize = 10.5f * density
                     labelPaint.textAlign = Paint.Align.LEFT
@@ -681,19 +790,22 @@ private fun CartographicDemoMapCanvas(
                 }
             }
 
-            // 7. Numbered Stop Pill Callouts (Apple Maps-inspired compact pill badges)
+            // Numbered Stop Pill Callouts
             schedule.stopSchedules.forEach { stopSched ->
                 val pos = project(stopSched.stop.point)
                 val isMeet = stopSched.index == 0
                 val pinColor = if (isMeet) Color(0xFFE11D48) else sharedCoreColor
 
-                // Anchor dot right on the stop coordinate
                 drawCircle(color = pinColor.copy(alpha = 0.25f), radius = 11f * density, center = pos)
                 drawCircle(color = Color.White, radius = 6.2f * density, center = pos)
                 drawCircle(color = pinColor, radius = 4.2f * density, center = pos)
 
                 drawContext.canvas.nativeCanvas.apply {
-                    val eta = ScheduleCalculator.formatMinuteOfDay(stopSched.arriveMinute)
+                    val eta = if (schedule.hasPendingLegs && stopSched.index > 0 && stopSched.incomingLeg == null) {
+                        "--:--"
+                    } else {
+                        ScheduleCalculator.formatMinuteOfDay(stopSched.arriveMinute)
+                    }
                     val title = stopSched.stop.name.take(7)
                     labelPaint.textSize = 11f * density
                     labelPaint.textAlign = Paint.Align.LEFT
@@ -714,7 +826,6 @@ private fun CartographicDemoMapCanvas(
                     else if (isDarkMap) AndroidColor.argb(85, 255, 255, 255) else AndroidColor.argb(36, 15, 23, 42)
                     drawRoundRect(rect, ph / 2f, ph / 2f, pillBorderPaint)
 
-                    // Number / Star badge circle inside pill
                     val badgeCx = rect.left + 3f * density + badgeD / 2f
                     val badgeCy = rect.centerY()
                     pillPaint.color = if (isMeet) AndroidColor.rgb(225, 29, 72)
@@ -727,7 +838,6 @@ private fun CartographicDemoMapCanvas(
                     val ny = badgeCy - (labelPaint.descent() + labelPaint.ascent()) / 2f
                     drawText(if (isMeet) "★" else "${stopSched.index + 1}", badgeCx, ny, labelPaint)
 
-                    // Venue name + ETA
                     labelPaint.textAlign = Paint.Align.LEFT
                     labelPaint.textSize = 11f * density
                     labelPaint.color = if (isDarkMap) AndroidColor.rgb(248, 250, 252) else AndroidColor.rgb(15, 23, 42)

@@ -1,0 +1,820 @@
+package com.tripmap.app.ui.sheets
+
+import android.os.Build
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Place
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.tripmap.app.engine.ScheduleCalculator
+import com.tripmap.app.model.ComputedLeg
+import com.tripmap.app.model.PoiPlace
+import com.tripmap.app.model.TransportMode
+import com.tripmap.app.model.Traveler
+import com.tripmap.app.model.TravelerColorPalette
+import com.tripmap.app.model.Trip
+import com.tripmap.app.ui.components.GlassBottomModalSheet
+import com.tripmap.app.ui.components.GlassPillInput
+import com.tripmap.app.ui.components.SoftActionChip
+import com.tripmap.app.ui.components.TransportModeLens
+import com.tripmap.app.ui.components.TripIcons
+import com.tripmap.app.ui.glass.GlassInnerTile
+import com.tripmap.app.ui.glass.GlassPalette
+import com.tripmap.app.ui.glass.GlassSegmentedLens
+import com.tripmap.app.ui.glass.GlassSlideToNavigate
+import kotlin.math.roundToInt
+
+@Composable
+fun PoiPickerSheet(
+    title: String,
+    city: String,
+    palette: GlassPalette,
+    results: List<PoiPlace>,
+    isSearching: Boolean,
+    onQueryChange: (String) -> Unit,
+    onDismiss: () -> Unit,
+    onSelectPlace: (PoiPlace) -> Unit
+) {
+    var query by remember { mutableStateOf("") }
+
+    GlassBottomModalSheet(
+        title = title,
+        subtitle = "搜索 $city 及周边景点、美食、车站或地铁口",
+        palette = palette,
+        onDismiss = onDismiss
+    ) {
+        GlassPillInput(
+            value = query,
+            onValueChange = {
+                query = it
+                onQueryChange(it)
+            },
+            placeholder = "输入关键词搜索地点...",
+            palette = palette,
+            leadingIcon = Icons.Rounded.Search,
+            isLoading = isSearching
+        )
+
+        if (results.isEmpty() && !isSearching) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 28.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (query.isBlank()) "请输入地点关键词开始搜索" else "未找到匹配地点，请换个关键词试试",
+                    fontSize = 13.sp,
+                    color = palette.textMuted
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.heightIn(max = 380.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(results, key = { it.id }) { place ->
+                    GlassInnerTile(
+                        palette = palette,
+                        cornerRadius = 16.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelectPlace(place) }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.accentBlue.copy(alpha = 0.12f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Rounded.Place, contentDescription = null, tint = palette.accentBlue, modifier = Modifier.size(18.dp))
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(place.name, fontSize = 14.5.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
+                                Text(
+                                    place.address,
+                                    fontSize = 11.5.sp,
+                                    color = palette.textMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Icon(Icons.Rounded.Add, contentDescription = "添加", tint = palette.accentBlue, modifier = Modifier.size(20.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun TravelerEditorSheet(
+    existing: Traveler?,
+    city: String,
+    suggestedColorHex: Long,
+    palette: GlassPalette,
+    poiResults: List<PoiPlace>,
+    isSearchingPoi: Boolean,
+    canDelete: Boolean,
+    onQueryChange: (String) -> Unit,
+    onDismiss: () -> Unit,
+    onSave: (String, PoiPlace, TransportMode, Long, Int) -> Unit,
+    onDelete: () -> Unit
+) {
+    var name by remember(existing?.id) { mutableStateOf(existing?.name ?: "") }
+    var selectedOrigin by remember(existing?.id) {
+        mutableStateOf(existing?.origin ?: poiResults.firstOrNull())
+    }
+    var selectedMode by remember(existing?.id) { mutableStateOf(existing?.mode ?: TransportMode.TRANSIT) }
+    var selectedColor by remember(existing?.id) {
+        mutableStateOf(existing?.colorHex ?: suggestedColorHex)
+    }
+    var departMinute by remember(existing?.id) {
+        mutableIntStateOf(existing?.departMinuteOfDay ?: (9 * 60 + 30))
+    }
+    var query by remember(existing?.id) { mutableStateOf("") }
+
+    GlassBottomModalSheet(
+        title = if (existing == null) "添加同行成员" else "编辑成员 · ${existing.name}",
+        palette = palette,
+        onDismiss = onDismiss
+    ) {
+        Column(
+            modifier = Modifier.verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            GlassPillInput(
+                value = name,
+                onValueChange = { name = it },
+                placeholder = "输入成员昵称（如：阿杰 / 小美）",
+                palette = palette
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("路线配色", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = palette.textSecondary)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TravelerColorPalette.forEach { hex ->
+                        val chosen = hex == selectedColor
+                        Box(
+                            modifier = Modifier
+                                .size(if (chosen) 30.dp else 24.dp)
+                                .clip(CircleShape)
+                                .background(Color(hex))
+                                .border(if (chosen) 2.5.dp else 1.dp, Color.White, CircleShape)
+                                .clickable { selectedColor = hex },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (chosen) {
+                                Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("出行方式", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = palette.textSecondary)
+                TransportModeLens(
+                    selected = selectedMode,
+                    accentColor = Color(selectedColor),
+                    isDark = palette.isDark,
+                    onSelect = { selectedMode = it }
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "正向出发：${ScheduleCalculator.formatMinuteOfDay(departMinute)}",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textSecondary,
+                    style = TextStyle(fontFeatureSettings = "tnum")
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SoftActionChip("-15m", palette) { departMinute = (departMinute - 15).coerceAtLeast(4 * 60) }
+                    SoftActionChip("+15m", palette) { departMinute = (departMinute + 15).coerceAtMost(23 * 60 + 45) }
+                }
+            }
+
+            Text(
+                text = selectedOrigin?.let { "当前起点：${it.name}" } ?: "请在下方搜索并选择一个出发起点",
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (selectedOrigin != null) palette.textPrimary else palette.accentRose
+            )
+
+            GlassPillInput(
+                value = query,
+                onValueChange = {
+                    query = it
+                    onQueryChange(it)
+                },
+                placeholder = "搜索 $city 或跨城起点（机场/高铁站/酒店）...",
+                palette = palette,
+                leadingIcon = Icons.Rounded.Search,
+                isLoading = isSearchingPoi
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                poiResults.take(10).forEach { place ->
+                    val isSelected = place.id == selectedOrigin?.id
+                    GlassInnerTile(
+                        palette = palette,
+                        cornerRadius = 14.dp,
+                        accentHighlight = if (isSelected) palette.accentBlue else null,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { selectedOrigin = place }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(place.name, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
+                                Text(place.address, fontSize = 11.sp, color = palette.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            if (isSelected) {
+                                Icon(Icons.Rounded.Check, contentDescription = null, tint = palette.accentBlue, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (canDelete) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color(0xFFEF4444).copy(alpha = 0.14f))
+                            .clickable { onDelete() }
+                            .padding(horizontal = 18.dp, vertical = 13.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("移除", color = Color(0xFFEF4444), fontWeight = FontWeight.Bold)
+                    }
+                }
+                val canSave = selectedOrigin != null
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(
+                            if (canSave) Brush.horizontalGradient(listOf(Color(0xFF2563EB), Color(0xFF0EA5E9)))
+                            else Brush.horizontalGradient(listOf(Color(0xFF94A3B8), Color(0xFF94A3B8)))
+                        )
+                        .clickable(enabled = canSave) {
+                            selectedOrigin?.let { origin ->
+                                onSave(name, origin, selectedMode, selectedColor, departMinute)
+                            }
+                        }
+                        .padding(vertical = 13.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("保存成员", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun LegDetailSheet(
+    leg: ComputedLeg,
+    palette: GlassPalette,
+    onSelectTransitOption: (Int) -> Unit,
+    onLaunchNav: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    GlassBottomModalSheet(
+        title = "${leg.fromName} → ${leg.toName}",
+        subtitle = "${leg.mode.label} · ${ScheduleCalculator.formatDurationMinutes(leg.durationSec)} · ${ScheduleCalculator.formatDistance(leg.distanceMeters)}",
+        palette = palette,
+        onDismiss = onDismiss
+    ) {
+        Column(
+            modifier = Modifier.verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            GlassInnerTile(
+                palette = palette,
+                cornerRadius = 18.dp,
+                accentHighlight = palette.accentBlue,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(leg.summary, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
+                        Text(
+                            text = if (leg.isLiveAmapData) "数据来源：高德实时路径规划" else "数据来源：离线估算路线",
+                            fontSize = 11.5.sp,
+                            color = palette.textMuted
+                        )
+                    }
+                    Text(
+                        text = if (leg.costYuan > 0.0) "约 ¥${leg.costYuan.roundToInt()}" else "免费",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = palette.accentBlue
+                    )
+                }
+            }
+
+            if (leg.transitOptions.size > 1) {
+                GlassSegmentedLens(
+                    options = leg.transitOptions,
+                    selectedIndex = leg.selectedOptionIndex,
+                    onSelect = onSelectTransitOption,
+                    modifier = Modifier.fillMaxWidth(),
+                    height = 38.dp,
+                    activeTint = palette.accentBlue,
+                    isDark = palette.isDark
+                ) { opt, selected ->
+                    Text(
+                        text = "${opt.label} ${ScheduleCalculator.formatDurationMinutes(opt.durationSec)}",
+                        fontSize = 12.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        color = if (selected) {
+                            if (palette.isDark) Color(0xFF0F172A) else Color.White
+                        } else palette.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                leg.steps.forEachIndexed { idx, step ->
+                    GlassInnerTile(palette = palette, cornerRadius = 14.dp, modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.accentBlue),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "${idx + 1}",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(step.instruction, fontSize = 13.5.sp, color = palette.textPrimary, fontWeight = FontWeight.Medium)
+                                if (step.distanceMeters > 0) {
+                                    Text(
+                                        text = "${step.modeHint} · ${ScheduleCalculator.formatDistance(step.distanceMeters)}",
+                                        fontSize = 11.5.sp,
+                                        color = palette.textMuted
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(2.dp))
+            GlassSlideToNavigate(
+                label = "向右滑动 · 唤起高德实时导航",
+                onConfirmed = onLaunchNav,
+                isDark = palette.isDark
+            )
+        }
+    }
+}
+
+@Composable
+fun ShareTripSheet(
+    shareCode: String,
+    palette: GlassPalette,
+    onCopyCode: (String) -> Unit,
+    onImportCode: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var importText by remember { mutableStateOf("") }
+
+    GlassBottomModalSheet(
+        title = "无服务器分享行程",
+        subtitle = "复制口令发微信群，同行朋友粘贴即可完整导入",
+        palette = palette,
+        onDismiss = onDismiss
+    ) {
+        Column(
+            modifier = Modifier.verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            GlassInnerTile(palette = palette, cornerRadius = 16.dp, modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = shareCode,
+                    fontSize = 11.5.sp,
+                    color = palette.textSecondary,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Brush.horizontalGradient(listOf(Color(0xFF059669), Color(0xFF10B981))))
+                    .clickable { onCopyCode(shareCode) }
+                    .padding(vertical = 13.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(TripIcons.ContentCopy, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                    Text("一键复制行程码发微信", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            }
+
+            HorizontalDivider(color = palette.divider)
+
+            GlassPillInput(
+                value = importText,
+                onValueChange = { importText = it },
+                placeholder = "或粘贴朋友发来的 TRIP1://... 行程码",
+                palette = palette,
+                singleLine = false
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Brush.horizontalGradient(listOf(Color(0xFF2563EB), Color(0xFF0EA5E9))))
+                    .clickable { onImportCode(importText) }
+                    .padding(vertical = 13.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("导入此行程", color = Color.White, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+fun TripSwitcherSheet(
+    trips: List<Trip>,
+    activeTripId: String,
+    palette: GlassPalette,
+    onSelect: (String) -> Unit,
+    onRename: (String, String, String) -> Unit,
+    onDelete: (String) -> Unit,
+    onCreate: (String, String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var newTitle by remember { mutableStateOf("") }
+    var newCity by remember { mutableStateOf("广州") }
+    var editingTripId by remember { mutableStateOf<String?>(null) }
+    var editTitle by remember { mutableStateOf("") }
+    var editCity by remember { mutableStateOf("") }
+
+    GlassBottomModalSheet(
+        title = "我的旅行规划",
+        subtitle = "点击切换行程，可重命名或删除旧规划",
+        palette = palette,
+        onDismiss = onDismiss
+    ) {
+        Column(
+            modifier = Modifier.verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            trips.forEach { t ->
+                val isCurrent = t.id == activeTripId
+                val isEditing = editingTripId == t.id
+                GlassInnerTile(
+                    palette = palette,
+                    cornerRadius = 16.dp,
+                    accentHighlight = if (isCurrent) palette.accentBlue else null,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = !isEditing) { onSelect(t.id) }
+                ) {
+                    if (isEditing) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                GlassPillInput(
+                                    value = editTitle,
+                                    onValueChange = { editTitle = it },
+                                    placeholder = "行程名称",
+                                    palette = palette,
+                                    modifier = Modifier.weight(1.5f)
+                                )
+                                GlassPillInput(
+                                    value = editCity,
+                                    onValueChange = { editCity = it },
+                                    placeholder = "城市",
+                                    palette = palette,
+                                    modifier = Modifier.weight(0.75f)
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                SoftActionChip("取消", palette) { editingTripId = null }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                SoftActionChip("保存", palette) {
+                                    onRename(t.id, editTitle, editCity)
+                                    editingTripId = null
+                                }
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(t.title, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = palette.textPrimary)
+                                Text("${t.city} · ${t.travelers.size}人 · ${t.stops.size}个途经点", fontSize = 12.sp, color = palette.textSecondary)
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Edit,
+                                    contentDescription = "重命名行程",
+                                    tint = palette.textMuted,
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .clickable {
+                                            editingTripId = t.id
+                                            editTitle = t.title
+                                            editCity = t.city
+                                        }
+                                )
+                                if (trips.size > 1) {
+                                    Icon(
+                                        imageVector = TripIcons.DeleteOutline,
+                                        contentDescription = "删除行程",
+                                        tint = Color(0xFFEF4444).copy(alpha = 0.85f),
+                                        modifier = Modifier
+                                            .size(18.dp)
+                                            .clickable { onDelete(t.id) }
+                                    )
+                                }
+                                if (isCurrent) {
+                                    Icon(Icons.Rounded.Check, contentDescription = null, tint = palette.accentBlue, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = palette.divider)
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                GlassPillInput(
+                    value = newTitle,
+                    onValueChange = { newTitle = it },
+                    placeholder = "新行程名（如：深圳周末游）",
+                    palette = palette,
+                    modifier = Modifier.weight(1.5f)
+                )
+                GlassPillInput(
+                    value = newCity,
+                    onValueChange = { newCity = it },
+                    placeholder = "城市",
+                    palette = palette,
+                    modifier = Modifier.weight(0.75f)
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Brush.horizontalGradient(listOf(Color(0xFF2563EB), Color(0xFF0EA5E9))))
+                    .clickable { onCreate(newTitle, newCity) }
+                    .padding(vertical = 13.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("+ 创建新行程", color = Color.White, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+fun SettingsSheet(
+    customWebKey: String,
+    hasBuildAndroidKey: Boolean,
+    hasBuildWebKey: Boolean,
+    forceDemoRouting: Boolean,
+    forceDemoMap: Boolean,
+    isAmapAppInstalled: Boolean,
+    signingSha1: String,
+    palette: GlassPalette,
+    onCopySha1: (String) -> Unit,
+    onSaveWebKey: (String) -> Unit,
+    onToggleDemoRouting: () -> Unit,
+    onToggleDemoMap: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var keyInput by remember(customWebKey) { mutableStateOf(customWebKey) }
+    val agslActive = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+
+    GlassBottomModalSheet(
+        title = "高德 Key 与材质引擎",
+        subtitle = if (agslActive) "Android ${Build.VERSION.RELEASE} · AGSL 光学折射已激活" else "兼容磨砂模式",
+        palette = palette,
+        onDismiss = onDismiss
+    ) {
+        Column(
+            modifier = Modifier.verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            GlassInnerTile(palette = palette, cornerRadius = 16.dp, modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = if (hasBuildAndroidKey) "🗺️ 高德 Android 底图 Key：已内置" else "🗺️ 高德 Android 底图 Key：未填（当前为矢量演示底图）",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.textPrimary
+                    )
+                    val webKeyStatus = when {
+                        forceDemoRouting -> "已手动切换为离线演示算路"
+                        customWebKey.isNotBlank() -> "自定义 Key 已生效"
+                        hasBuildWebKey -> "已内置构建期 Key（实时生效）"
+                        else -> "未配置（离线估算模式）"
+                    }
+                    Text(
+                        text = "🧭 高德 Web 服务 Key：$webKeyStatus",
+                        fontSize = 12.sp,
+                        color = palette.textSecondary
+                    )
+                    Text(
+                        text = if (isAmapAppInstalled) "🚗 高德地图 App：已安装（支持一键原生导航）" else "🚗 高德地图 App：未安装（导航将自动打开高德网页版）",
+                        fontSize = 12.sp,
+                        color = palette.textSecondary
+                    )
+                    Text(
+                        text = "包名 PackageName：com.tripmap.app",
+                        fontSize = 12.sp,
+                        color = palette.textSecondary
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "SHA1: $signingSha1",
+                            fontSize = 11.sp,
+                            color = palette.textMuted,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 2
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        SoftActionChip("复制 SHA1", palette) { onCopySha1(signingSha1) }
+                    }
+                }
+            }
+
+            Text(
+                text = "高德 Web 服务 Key（粘贴保存即刻启用全国真实搜索与实时公交/打车算路）：",
+                fontSize = 12.sp,
+                color = palette.textSecondary
+            )
+            GlassPillInput(
+                value = keyInput,
+                onValueChange = { keyInput = it },
+                placeholder = if (hasBuildWebKey) {
+                    "留空则继续使用内置 Key，或粘贴新 Key 覆盖"
+                } else {
+                    "粘贴高德「Web服务」Key（留空用演示数据）"
+                },
+                palette = palette
+            )
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (hasBuildWebKey || customWebKey.isNotBlank()) {
+                    SoftActionChip(
+                        if (forceDemoRouting) "恢复高德实时算路" else "临时切离线演示算路",
+                        palette
+                    ) {
+                        onToggleDemoRouting()
+                    }
+                }
+                if (hasBuildAndroidKey) {
+                    SoftActionChip(
+                        if (forceDemoMap) "切回高德实时底图" else "临时查看演示矢量底图",
+                        palette
+                    ) {
+                        onToggleDemoMap()
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Brush.horizontalGradient(listOf(Color(0xFF2563EB), Color(0xFF0EA5E9))))
+                    .clickable { onSaveWebKey(keyInput) }
+                    .padding(vertical = 13.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("保存并重新算路", color = Color.White, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
