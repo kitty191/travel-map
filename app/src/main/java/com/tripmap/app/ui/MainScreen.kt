@@ -9,13 +9,16 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -38,23 +41,28 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.DirectionsBike
+import androidx.compose.material.icons.automirrored.rounded.DirectionsWalk
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.DirectionsBike
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.DirectionsTransit
-import androidx.compose.material.icons.rounded.DirectionsWalk
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
-import androidx.compose.material.icons.rounded.Map
+import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Navigation
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Place
@@ -67,8 +75,6 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -82,11 +88,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -105,42 +116,56 @@ import com.tripmap.app.model.TimeScheduleMode
 import com.tripmap.app.model.TransportMode
 import com.tripmap.app.model.Traveler
 import com.tripmap.app.model.TravelerColorPalette
+import com.tripmap.app.model.Trip
 import com.tripmap.app.navigation.AmapNavigationLauncher
+import com.tripmap.app.ui.glass.GlassInnerTile
 import com.tripmap.app.ui.glass.GlassMaterial
+import com.tripmap.app.ui.glass.GlassPalette
 import com.tripmap.app.ui.glass.GlassPressButton
 import com.tripmap.app.ui.glass.GlassSegmentedLens
 import com.tripmap.app.ui.glass.GlassSlideToNavigate
+import com.tripmap.app.ui.glass.GlassTier
 import com.tripmap.app.ui.glass.LiquidGlassBackdropHost
 import com.tripmap.app.ui.glass.LiquidGlassSurface
+import com.tripmap.app.ui.glass.glassPaletteFor
 import com.tripmap.app.ui.map.TripMapCanvas
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 private enum class SheetDetent(val fraction: Float) {
-    OVERVIEW(0.21f),
-    HALF(0.55f),
-    EXPANDED(0.88f)
+    OVERVIEW(0.19f),
+    HALF(0.54f),
+    EXPANDED(0.89f)
 }
 
 @Composable
 fun MainScreen(viewModel: TripViewModel = viewModel()) {
     val state by viewModel.uiState.collectAsState()
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val palette = remember(state.isDarkMap) { glassPaletteFor(state.isDarkMap) }
 
     var backdropTick by remember { mutableIntStateOf(0) }
+    var recenterNonce by remember { mutableIntStateOf(0) }
     var sheetDetent by remember { mutableStateOf(SheetDetent.HALF) }
     var dragAccumulatorPx by remember { mutableFloatStateOf(0f) }
+    var expandedStopId by remember { mutableStateOf<String?>(null) }
 
-    var showAddStopDialog by remember { mutableStateOf(false) }
+    var showAddStopSheet by remember { mutableStateOf(false) }
     var editingTraveler by remember { mutableStateOf<Traveler?>(null) }
-    var showAddTravelerDialog by remember { mutableStateOf(false) }
+    var showAddTravelerSheet by remember { mutableStateOf(false) }
     var detailLegId by remember { mutableStateOf<String?>(null) }
-    var showShareDialog by remember { mutableStateOf(false) }
-    var showSettingsDialog by remember { mutableStateOf(false) }
-    var showTripSwitcher by remember { mutableStateOf(false) }
+    var showShareSheet by remember { mutableStateOf(false) }
+    var showSettingsSheet by remember { mutableStateOf(false) }
+    var showTripSwitcherSheet by remember { mutableStateOf(false) }
 
-    // Trigger backdrop refresh when map routes change
-    LaunchedEffect(state.legsById, state.selectedTravelerId, state.selectedLegId, state.forceDemoMap) {
+    LaunchedEffect(
+        state.legsById,
+        state.selectedTravelerId,
+        state.selectedLegId,
+        state.isDarkMap,
+        state.forceDemoMap
+    ) {
         backdropTick++
     }
 
@@ -153,6 +178,7 @@ fun MainScreen(viewModel: TripViewModel = viewModel()) {
 
     LiquidGlassBackdropHost(
         backdropTick = backdropTick,
+        isDarkMap = state.isDarkMap,
         backdrop = {
             TripMapCanvas(
                 trip = state.activeTrip,
@@ -160,9 +186,15 @@ fun MainScreen(viewModel: TripViewModel = viewModel()) {
                 schedule = state.schedule,
                 selectedTravelerId = state.selectedTravelerId,
                 selectedLegId = state.selectedLegId,
+                isDarkMap = state.isDarkMap,
                 forceDemoCanvas = state.forceDemoMap,
+                recenterNonce = recenterNonce,
                 bottomSheetFraction = sheetDetent.fraction,
-                onMapCameraMoved = { backdropTick++ }
+                onMapCameraMoved = { backdropTick++ },
+                onMarkerTapped = { tappedTravelerId ->
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    viewModel.selectTravelerFilter(tappedTravelerId)
+                }
             )
         },
         overlay = {
@@ -170,25 +202,26 @@ fun MainScreen(viewModel: TripViewModel = viewModel()) {
                 val screenHeight = maxHeight
                 val density = LocalDensity.current
 
-                // Top floating Liquid Glass controls
+                // Top Crystal Liquid Glass Floating Chrome (open, airy, high optical clarity)
                 Column(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
                         .statusBarsPadding()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    // Row 1: Trip title pill + Share + Settings
+                    // Row 1: Sleek Trip Command Pill + Share & Settings Crystal Orbs
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         GlassPressButton(
-                            onClick = { showTripSwitcher = true },
+                            onClick = { showTripSwitcherSheet = true },
                             modifier = Modifier.weight(1f),
-                            cornerRadius = 22.dp,
+                            cornerRadius = 24.dp,
+                            tier = GlassTier.CRYSTAL_PILL,
                             material = GlassMaterial.CLEAR
                         ) {
                             Row(
@@ -200,37 +233,30 @@ fun MainScreen(viewModel: TripViewModel = viewModel()) {
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     modifier = Modifier.weight(1f)
                                 ) {
+                                    // Live / Demo glowing status dot
+                                    val isLive = state.effectiveWebServiceKey.isNotBlank()
                                     Box(
                                         modifier = Modifier
-                                            .size(28.dp)
+                                            .size(10.dp)
                                             .clip(CircleShape)
-                                            .background(Color(0xFF2563EB).copy(alpha = 0.16f)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Map,
-                                            contentDescription = null,
-                                            tint = Color(0xFF1D4ED8),
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
+                                            .background(if (isLive) palette.accentEmerald else palette.accentBlue)
+                                    )
                                     Column {
                                         Text(
                                             text = state.activeTrip.title,
-                                            fontSize = 15.sp,
+                                            fontSize = 15.5.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = Color(0xFF0F172A),
+                                            color = palette.textPrimary,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        val dataTag = if (state.effectiveWebServiceKey.isNotBlank()) "高德实时路线" else "广州演示模式"
                                         Text(
-                                            text = "${state.activeTrip.city} · ${state.activeTrip.travelers.size}人 · $dataTag",
+                                            text = "${state.activeTrip.city} · ${state.activeTrip.travelers.size}人同行 · ${if (isLive) "高德实时" else "演示模式"}",
                                             fontSize = 11.sp,
-                                            color = Color(0xFF475569),
+                                            color = palette.textSecondary,
                                             maxLines = 1
                                         )
                                     }
@@ -239,13 +265,13 @@ fun MainScreen(viewModel: TripViewModel = viewModel()) {
                                     CircularProgressIndicator(
                                         modifier = Modifier.size(16.dp),
                                         strokeWidth = 2.dp,
-                                        color = Color(0xFF2563EB)
+                                        color = palette.accentBlue
                                     )
                                 } else {
                                     Icon(
                                         imageVector = Icons.Rounded.KeyboardArrowDown,
                                         contentDescription = "切换行程",
-                                        tint = Color(0xFF334155),
+                                        tint = palette.textSecondary,
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
@@ -253,160 +279,139 @@ fun MainScreen(viewModel: TripViewModel = viewModel()) {
                         }
 
                         GlassPressButton(
-                            onClick = { showShareDialog = true },
-                            cornerRadius = 20.dp,
-                            material = GlassMaterial.CLEAR
+                            onClick = { showShareSheet = true },
+                            cornerRadius = 23.dp,
+                            tier = GlassTier.CRYSTAL_PILL
                         ) {
-                            Box(
-                                modifier = Modifier.size(46.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
+                            Box(modifier = Modifier.size(46.dp), contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = Icons.Rounded.Share,
                                     contentDescription = "分享行程码",
-                                    tint = Color(0xFF0F172A),
-                                    modifier = Modifier.size(20.dp)
+                                    tint = palette.textPrimary,
+                                    modifier = Modifier.size(19.dp)
                                 )
                             }
                         }
 
                         GlassPressButton(
-                            onClick = { showSettingsDialog = true },
-                            cornerRadius = 20.dp,
-                            material = GlassMaterial.CLEAR
+                            onClick = { showSettingsSheet = true },
+                            cornerRadius = 23.dp,
+                            tier = GlassTier.CRYSTAL_PILL
                         ) {
-                            Box(
-                                modifier = Modifier.size(46.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
+                            Box(modifier = Modifier.size(46.dp), contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = Icons.Rounded.Settings,
                                     contentDescription = "高德设置",
-                                    tint = Color(0xFF0F172A),
-                                    modifier = Modifier.size(20.dp)
+                                    tint = palette.textPrimary,
+                                    modifier = Modifier.size(19.dp)
                                 )
                             }
                         }
                     }
 
-                    // Row 2: Mode Segmented Travel Lens + Traveler Filter Chips
+                    // Row 2: Uncluttered Floating Crystal Traveler Filter Orbs
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        GlassSegmentedLens(
-                            options = listOf(TimeScheduleMode.BACKWARD, TimeScheduleMode.FORWARD),
-                            selectedIndex = if (state.activeTrip.timeMode == TimeScheduleMode.BACKWARD) 0 else 1,
-                            onSelect = { idx ->
-                                viewModel.setTimeMode(if (idx == 0) TimeScheduleMode.BACKWARD else TimeScheduleMode.FORWARD)
-                            },
-                            modifier = Modifier.width(164.dp),
-                            height = 36.dp,
-                            activeTint = Color(0xFF2563EB)
-                        ) { mode, selected ->
+                        val allSelected = state.selectedTravelerId == null && state.selectedLegId == null
+                        GlassPressButton(
+                            onClick = { viewModel.selectTravelerFilter(null) },
+                            cornerRadius = 20.dp,
+                            tier = GlassTier.CRYSTAL_PILL,
+                            material = if (allSelected) GlassMaterial.TINTED else GlassMaterial.CLEAR,
+                            tintColor = if (allSelected) {
+                                if (palette.isDark) Color(0xFF38BDF8) else Color(0xFF0F172A)
+                            } else null,
+                            tintAlpha = if (allSelected) 0.78f else null
+                        ) {
                             Text(
-                                text = mode.label,
-                                fontSize = 12.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (selected) Color.White else Color(0xFF1E293B)
+                                text = "全员",
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (allSelected) {
+                                    if (palette.isDark) Color(0xFF0F172A) else Color.White
+                                } else palette.textPrimary
                             )
                         }
 
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            // "All" pill
-                            val allSelected = state.selectedTravelerId == null && state.selectedLegId == null
+                        state.activeTrip.travelers.forEach { traveler ->
+                            val selected = state.selectedTravelerId == traveler.id
+                            val tColor = Color(traveler.colorHex)
                             GlassPressButton(
-                                onClick = { viewModel.selectTravelerFilter(null) },
-                                cornerRadius = 18.dp,
-                                material = if (allSelected) GlassMaterial.TINTED else GlassMaterial.CLEAR,
-                                tintColor = if (allSelected) Color(0xFF0F172A) else Color(0xFFF8FBFF),
-                                tintAlpha = if (allSelected) 0.78f else 0.42f
-                            ) {
-                                Text(
-                                    text = "全员",
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (allSelected) Color.White else Color(0xFF1E293B)
-                                )
-                            }
-
-                            state.activeTrip.travelers.forEach { traveler ->
-                                val selected = state.selectedTravelerId == traveler.id
-                                val tColor = Color(traveler.colorHex)
-                                GlassPressButton(
-                                    onClick = { viewModel.selectTravelerFilter(traveler.id) },
-                                    cornerRadius = 18.dp,
-                                    material = GlassMaterial.TINTED,
-                                    tintColor = tColor,
-                                    tintAlpha = if (selected) 0.80f else 0.24f
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(8.dp)
-                                                .clip(CircleShape)
-                                                .background(if (selected) Color.White else tColor)
-                                        )
-                                        Text(
-                                            text = traveler.name,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = if (selected) Color.White else Color(0xFF0F172A)
-                                        )
-                                    }
-                                }
-                            }
-
-                            GlassPressButton(
-                                onClick = { showAddTravelerDialog = true },
-                                cornerRadius = 18.dp,
-                                material = GlassMaterial.CLEAR
+                                onClick = { viewModel.selectTravelerFilter(traveler.id) },
+                                cornerRadius = 20.dp,
+                                tier = GlassTier.CRYSTAL_PILL,
+                                material = GlassMaterial.TINTED,
+                                tintColor = tColor,
+                                tintAlpha = if (selected) 0.80f else 0.18f
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.PersonAdd,
-                                        contentDescription = "添加同行人",
-                                        tint = Color(0xFF1D4ED8),
-                                        modifier = Modifier.size(14.dp)
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(if (selected) Color.White else tColor)
                                     )
                                     Text(
-                                        text = "加人",
-                                        fontSize = 12.sp,
+                                        text = traveler.name,
+                                        fontSize = 12.5.sp,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = Color(0xFF1D4ED8)
+                                        color = if (selected) Color.White else palette.textPrimary
                                     )
                                 }
                             }
                         }
+
+                        GlassPressButton(
+                            onClick = {
+                                viewModel.searchPoi("")
+                                showAddTravelerSheet = true
+                            },
+                            cornerRadius = 20.dp,
+                            tier = GlassTier.CRYSTAL_PILL
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PersonAdd,
+                                    contentDescription = "添加成员",
+                                    tint = palette.accentBlue,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "加人",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.accentBlue
+                                )
+                            }
+                        }
                     }
 
-                    // Transient status toast banner
+                    // Status toast pill
                     AnimatedVisibility(
                         visible = state.statusBanner != null,
                         enter = fadeIn(),
                         exit = fadeOut()
                     ) {
                         LiquidGlassSurface(
-                            cornerRadius = 16.dp,
+                            cornerRadius = 18.dp,
+                            tier = GlassTier.CRYSTAL_PILL,
                             material = GlassMaterial.TINTED,
                             tintColor = Color(0xFF0F172A),
-                            tintAlpha = 0.72f
+                            tintAlpha = 0.74f
                         ) {
                             Text(
                                 text = state.statusBanner.orEmpty(),
@@ -419,17 +424,60 @@ fun MainScreen(viewModel: TripViewModel = viewModel()) {
                     }
                 }
 
-                // 3-State Draggable Liquid Glass Bottom Sheet ("Hold" primitive)
+                // Target height of 3-state Liquid Glass Bottom Sheet
                 val targetHeight = screenHeight * sheetDetent.fraction
                 val animatedSheetHeight by animateDpAsState(
                     targetValue = targetHeight,
                     animationSpec = spring(
-                        dampingRatio = 0.74f,
+                        dampingRatio = 0.76f,
                         stiffness = Spring.StiffnessMediumLow
                     ),
                     label = "sheetHeight"
                 )
 
+                // Right-edge floating Crystal Glass Map Controls (Night mode + Recenter)
+                if (sheetDetent != SheetDetent.EXPANDED) {
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 16.dp, bottom = animatedSheetHeight + 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        GlassPressButton(
+                            onClick = { viewModel.toggleDarkMap() },
+                            cornerRadius = 22.dp,
+                            tier = GlassTier.CRYSTAL_PILL
+                        ) {
+                            Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (state.isDarkMap) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                                    contentDescription = "切换日夜地图",
+                                    tint = if (state.isDarkMap) Color(0xFFFBBF24) else palette.textPrimary,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
+                        GlassPressButton(
+                            onClick = {
+                                viewModel.selectTravelerFilter(null)
+                                recenterNonce++
+                            },
+                            cornerRadius = 22.dp,
+                            tier = GlassTier.CRYSTAL_PILL
+                        ) {
+                            Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MyLocation,
+                                    contentDescription = "全览居中",
+                                    tint = palette.accentBlue,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 3-State Draggable Liquid Glass Bottom Sheet ("Hold" primitive)
                 LiquidGlassSurface(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -438,18 +486,13 @@ fun MainScreen(viewModel: TripViewModel = viewModel()) {
                         .padding(horizontal = 8.dp)
                         .navigationBarsPadding()
                         .padding(bottom = 6.dp),
-                    cornerRadius = 28.dp,
+                    cornerRadius = 30.dp,
+                    tier = GlassTier.FROSTED_SHEET,
                     material = GlassMaterial.CLEAR,
-                    tintColor = Color(0xFFF8FBFF),
-                    tintAlpha = 0.56f,
-                    blurRadius = 22.dp,
-                    bezelWidth = 20.dp,
-                    refractionStrength = 16.dp,
-                    chromaticAberration = 1.8.dp,
-                    elevation = 16.dp
+                    elevation = 18.dp
                 ) {
                     Column(modifier = Modifier.fillMaxSize()) {
-                        // Drag Handle + Compact Summary Header
+                        // Drag Handle + Hero Summary Header
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -460,8 +503,8 @@ fun MainScreen(viewModel: TripViewModel = viewModel()) {
                                             dragAccumulatorPx += dragAmount
                                         },
                                         onDragEnd = {
-                                            val threshold = with(density) { 42.dp.toPx() }
-                                            sheetDetent = when {
+                                            val threshold = with(density) { 40.dp.toPx() }
+                                            val next = when {
                                                 dragAccumulatorPx < -threshold -> when (sheetDetent) {
                                                     SheetDetent.OVERVIEW -> SheetDetent.HALF
                                                     SheetDetent.HALF -> SheetDetent.EXPANDED
@@ -474,81 +517,116 @@ fun MainScreen(viewModel: TripViewModel = viewModel()) {
                                                 }
                                                 else -> sheetDetent
                                             }
+                                            if (next != sheetDetent) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                sheetDetent = next
+                                            }
                                         }
                                     )
                                 }
-                                .clickable {
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     sheetDetent = when (sheetDetent) {
                                         SheetDetent.OVERVIEW -> SheetDetent.HALF
                                         SheetDetent.HALF -> SheetDetent.EXPANDED
                                         SheetDetent.EXPANDED -> SheetDetent.HALF
                                     }
                                 }
-                                .padding(top = 10.dp, bottom = 8.dp, start = 16.dp, end = 16.dp),
+                                .padding(top = 10.dp, bottom = 12.dp, start = 18.dp, end = 18.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .width(42.dp)
+                                    .width(40.dp)
                                     .height(4.5.dp)
                                     .clip(CircleShape)
-                                    .background(Color(0xFF475569).copy(alpha = 0.35f))
+                                    .background(palette.textMuted.copy(alpha = 0.40f))
                             )
-                            Spacer(modifier = Modifier.height(8.dp))
+                            Spacer(modifier = Modifier.height(10.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column {
-                                    val firstStopName = state.activeTrip.stops.firstOrNull()?.name ?: "未设会合点"
+                                Row(
+                                    verticalAlignment = Alignment.Bottom,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
                                     Text(
-                                        text = "会合 ${ScheduleCalculator.formatMinuteOfDay(state.schedule.meetMinute)} · $firstStopName",
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color(0xFF0F172A)
+                                        text = ScheduleCalculator.formatMinuteOfDay(state.schedule.meetMinute),
+                                        fontSize = 24.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = palette.textPrimary,
+                                        style = TextStyle(fontFeatureSettings = "tnum")
                                     )
-                                    Text(
-                                        text = "${state.activeTrip.stops.size}个途经点 · 结束 ${ScheduleCalculator.formatMinuteOfDay(state.schedule.totalEndMinute)} · 约 ¥${state.schedule.totalEstimatedCostYuan.roundToInt()}",
-                                        fontSize = 11.5.sp,
-                                        color = Color(0xFF475569)
-                                    )
+                                    Column(modifier = Modifier.padding(bottom = 2.dp)) {
+                                        val firstStopName = state.activeTrip.stops.firstOrNull()?.name ?: "未设会合点"
+                                        Text(
+                                            text = "$firstStopName 会合",
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = palette.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${state.activeTrip.stops.size}站 · 结束 ${ScheduleCalculator.formatMinuteOfDay(state.schedule.totalEndMinute)} · 约 ¥${state.schedule.totalEstimatedCostYuan.roundToInt()}",
+                                            fontSize = 11.5.sp,
+                                            color = palette.textSecondary,
+                                            style = TextStyle(fontFeatureSettings = "tnum")
+                                        )
+                                    }
                                 }
-                                GlassPressButton(
-                                    onClick = { viewModel.refreshAllRoutes() },
-                                    cornerRadius = 14.dp,
-                                    material = GlassMaterial.CLEAR
+
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.innerTileBg)
+                                        .border(0.8.dp, palette.innerTileTopGlint, CircleShape)
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            viewModel.refreshAllRoutes()
+                                        },
+                                    contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Refresh,
                                         contentDescription = "刷新路线",
-                                        tint = Color(0xFF1E293B),
-                                        modifier = Modifier
-                                            .padding(8.dp)
-                                            .size(16.dp)
+                                        tint = palette.textPrimary,
+                                        modifier = Modifier.size(17.dp)
                                     )
                                 }
                             }
                         }
 
                         if (sheetDetent != SheetDetent.OVERVIEW) {
-                            HorizontalDivider(color = Color.White.copy(alpha = 0.55f))
+                            HorizontalDivider(color = palette.divider)
 
                             LazyColumn(
                                 modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                                verticalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
                                 // Section 1: Multi-Origin Meeting Hub
                                 item(key = "meeting_hub") {
-                                    MeetingHubCard(
+                                    MeetingHubSection(
                                         trip = state.activeTrip,
                                         schedule = state.schedule,
+                                        palette = palette,
+                                        onChangeTimeMode = viewModel::setTimeMode,
                                         onAdjustMeetTime = viewModel::adjustTargetMeetTime,
                                         onAdjustBuffer = viewModel::adjustBufferMinutes,
                                         onSelectTravelerMode = viewModel::cycleTravelerMode,
                                         onAdjustDepartTime = viewModel::adjustTravelerDepartTime,
-                                        onEditTraveler = { editingTraveler = it },
+                                        onEditTraveler = {
+                                            viewModel.searchPoi("")
+                                            editingTraveler = it
+                                        },
                                         onOpenLegDetail = { legId ->
                                             viewModel.selectLegFocus(legId)
                                             detailLegId = legId
@@ -562,8 +640,7 @@ fun MainScreen(viewModel: TripViewModel = viewModel()) {
                                                 toName = leg.toName,
                                                 mode = leg.mode
                                             )
-                                        },
-                                        onAddTraveler = { showAddTravelerDialog = true }
+                                        }
                                     )
                                 }
 
@@ -572,34 +649,36 @@ fun MainScreen(viewModel: TripViewModel = viewModel()) {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(top = 4.dp, start = 4.dp, end = 4.dp),
+                                            .padding(top = 4.dp, start = 2.dp, end = 2.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            text = "共同途经点时间轴",
-                                            fontSize = 14.sp,
+                                            text = "共同打卡时间轴",
+                                            fontSize = 15.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = Color(0xFF0F172A)
+                                            color = palette.textPrimary
                                         )
                                         Text(
-                                            text = "共 ${ScheduleCalculator.formatDistance(state.schedule.totalSharedDistanceMeters)}",
+                                            text = "全程 ${ScheduleCalculator.formatDistance(state.schedule.totalSharedDistanceMeters)}",
                                             fontSize = 12.sp,
-                                            color = Color(0xFF475569)
+                                            fontWeight = FontWeight.Medium,
+                                            color = palette.textSecondary
                                         )
                                     }
                                 }
 
-                                // Waypoint Stops + Inter-Stop Legs
+                                // Swiss-Clean Timeline Stops + Inter-Stop Legs
                                 itemsIndexed(
                                     items = state.schedule.stopSchedules,
                                     key = { _, item -> item.stop.id }
                                 ) { idx, stopSched ->
-                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                         if (idx > 0 && stopSched.incomingLeg != null) {
                                             val prevStop = state.schedule.stopSchedules[idx - 1].stop
-                                            SharedLegConnectorCard(
+                                            TimelineLegCard(
                                                 leg = stopSched.incomingLeg,
+                                                palette = palette,
                                                 isFocused = state.selectedLegId == stopSched.incomingLeg.id,
                                                 onSelectMode = { mode ->
                                                     viewModel.setSharedLegMode(prevStop.id, stopSched.stop.id, mode)
@@ -621,40 +700,57 @@ fun MainScreen(viewModel: TripViewModel = viewModel()) {
                                             )
                                         }
 
-                                        WaypointStopCard(
+                                        TimelineStopRow(
                                             stopSchedule = stopSched,
+                                            palette = palette,
                                             isFirst = idx == 0,
                                             isLast = idx == state.schedule.stopSchedules.lastIndex,
+                                            isExpanded = expandedStopId == stopSched.stop.id,
                                             canDelete = state.activeTrip.stops.size > 1,
+                                            onToggleExpand = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                expandedStopId = if (expandedStopId == stopSched.stop.id) null else stopSched.stop.id
+                                            },
+                                            onSetStayMinutes = { mins -> viewModel.setStopStayMinutes(stopSched.stop.id, mins) },
                                             onAdjustStay = { delta -> viewModel.adjustStopStay(stopSched.stop.id, delta) },
                                             onMoveUp = { viewModel.moveStop(idx, -1) },
                                             onMoveDown = { viewModel.moveStop(idx, +1) },
-                                            onDelete = { viewModel.removeStop(stopSched.stop.id) }
+                                            onDelete = {
+                                                expandedStopId = null
+                                                viewModel.removeStop(stopSched.stop.id)
+                                            }
                                         )
                                     }
                                 }
 
-                                // Add Stop CTA Button
+                                // Add Stop Glass CTA
                                 item(key = "add_stop_btn") {
-                                    GlassPressButton(
-                                        onClick = {
-                                            viewModel.searchPoi("")
-                                            showAddStopDialog = true
-                                        },
+                                    Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(top = 4.dp, bottom = 14.dp),
-                                        cornerRadius = 20.dp,
-                                        material = GlassMaterial.TINTED,
-                                        tintColor = Color(0xFF2563EB),
-                                        tintAlpha = 0.82f
+                                            .padding(top = 6.dp, bottom = 18.dp)
+                                            .clip(RoundedCornerShape(20.dp))
+                                            .background(
+                                                Brush.horizontalGradient(
+                                                    colors = listOf(Color(0xFF2563EB), Color(0xFF0EA5E9))
+                                                )
+                                            )
+                                            .border(
+                                                width = 1.dp,
+                                                color = Color.White.copy(alpha = 0.45f),
+                                                shape = RoundedCornerShape(20.dp)
+                                            )
+                                            .clickable {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                viewModel.searchPoi("")
+                                                showAddStopSheet = true
+                                            }
+                                            .padding(vertical = 14.dp),
+                                        contentAlignment = Alignment.Center
                                     ) {
                                         Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(vertical = 13.dp),
-                                            horizontalArrangement = Arrangement.Center,
-                                            verticalAlignment = Alignment.CenterVertically
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Rounded.Add,
@@ -662,11 +758,10 @@ fun MainScreen(viewModel: TripViewModel = viewModel()) {
                                                 tint = Color.White,
                                                 modifier = Modifier.size(18.dp)
                                             )
-                                            Spacer(modifier = Modifier.width(6.dp))
                                             Text(
                                                 text = "添加下一个途经景点",
                                                 color = Color.White,
-                                                fontSize = 14.sp,
+                                                fontSize = 14.5.sp,
                                                 fontWeight = FontWeight.Bold
                                             )
                                         }
@@ -680,33 +775,34 @@ fun MainScreen(viewModel: TripViewModel = viewModel()) {
         }
     )
 
-    // Dialog 1: Add Stop POI Picker
-    if (showAddStopDialog) {
-        PoiPickerDialog(
+    // Slide-Up Liquid Glass Sheets (zero clunky centered dialogs!)
+    if (showAddStopSheet) {
+        PoiPickerSheet(
             title = "添加途经景点",
             city = state.activeTrip.city,
+            palette = palette,
             results = state.poiResults,
             isSearching = state.isSearchingPoi,
             onQueryChange = viewModel::searchPoi,
-            onDismiss = { showAddStopDialog = false },
+            onDismiss = { showAddStopSheet = false },
             onSelectPlace = { place ->
                 viewModel.addStop(place)
-                showAddStopDialog = false
+                showAddStopSheet = false
             }
         )
     }
 
-    // Dialog 2: Add / Edit Traveler
-    if (showAddTravelerDialog || editingTraveler != null) {
-        TravelerEditorDialog(
+    if (showAddTravelerSheet || editingTraveler != null) {
+        TravelerEditorSheet(
             existing = editingTraveler,
             city = state.activeTrip.city,
+            palette = palette,
             poiResults = state.poiResults,
             isSearchingPoi = state.isSearchingPoi,
             canDelete = editingTraveler != null && state.activeTrip.travelers.size > 1,
             onQueryChange = viewModel::searchPoi,
             onDismiss = {
-                showAddTravelerDialog = false
+                showAddTravelerSheet = false
                 editingTraveler = null
             },
             onSave = { name, origin, mode, color, depMin ->
@@ -718,7 +814,7 @@ fun MainScreen(viewModel: TripViewModel = viewModel()) {
                     colorHex = color,
                     departMinute = depMin
                 )
-                showAddTravelerDialog = false
+                showAddTravelerSheet = false
                 editingTraveler = null
             },
             onDelete = {
@@ -728,11 +824,11 @@ fun MainScreen(viewModel: TripViewModel = viewModel()) {
         )
     }
 
-    // Dialog 3: Leg Route Details + Slide-to-Navigate
     val currentDetailLeg = detailLegId?.let { state.legsById[it] }
     if (currentDetailLeg != null) {
-        LegDetailDialog(
+        LegDetailSheet(
             leg = currentDetailLeg,
+            palette = palette,
             onSelectTransitOption = { idx -> viewModel.selectTransitOption(currentDetailLeg.id, idx) },
             onLaunchNav = {
                 AmapNavigationLauncher.launchRoute(
@@ -748,83 +844,260 @@ fun MainScreen(viewModel: TripViewModel = viewModel()) {
         )
     }
 
-    // Dialog 4: Zero-Server WeChat Share Code Export / Import
-    if (showShareDialog) {
-        ShareTripDialog(
+    if (showShareSheet) {
+        ShareTripSheet(
             shareCode = remember(state.activeTrip) { viewModel.exportShareCode() },
+            palette = palette,
             onCopyCode = { code ->
                 copyToClipboard(context, "TripMap 行程码", code)
                 Toast.makeText(context, "已复制行程码，直接发微信群即可", Toast.LENGTH_SHORT).show()
             },
             onImportCode = { raw ->
                 val res = viewModel.importShareCode(raw)
-                res.onSuccess {
-                    showShareDialog = false
-                }.onFailure { err ->
-                    Toast.makeText(context, err.message ?: "导入失败", Toast.LENGTH_LONG).show()
-                }
+                res.onSuccess { showShareSheet = false }
+                    .onFailure { err ->
+                        Toast.makeText(context, err.message ?: "导入失败", Toast.LENGTH_LONG).show()
+                    }
             },
-            onDismiss = { showShareDialog = false }
+            onDismiss = { showShareSheet = false }
         )
     }
 
-    // Dialog 5: Trip Switcher
-    if (showTripSwitcher) {
-        TripSwitcherDialog(
+    if (showTripSwitcherSheet) {
+        TripSwitcherSheet(
             trips = state.trips,
             activeTripId = state.activeTrip.id,
+            palette = palette,
             onSelect = {
                 viewModel.selectTrip(it)
-                showTripSwitcher = false
+                showTripSwitcherSheet = false
             },
             onCreate = { title, city ->
                 viewModel.createNewTrip(title, city)
-                showTripSwitcher = false
+                showTripSwitcherSheet = false
             },
-            onDismiss = { showTripSwitcher = false }
+            onDismiss = { showTripSwitcherSheet = false }
         )
     }
 
-    // Dialog 6: Settings & AMap Key + Signing SHA1
-    if (showSettingsDialog) {
-        SettingsDialog(
+    if (showSettingsSheet) {
+        SettingsSheet(
             customWebKey = state.customWebServiceKey,
             hasBuildAndroidKey = BuildConfig.AMAP_ANDROID_KEY.isNotBlank(),
             forceDemoMap = state.forceDemoMap,
             signingSha1 = remember { AmapNavigationLauncher.getAppSigningSha1(context) },
+            palette = palette,
             onCopySha1 = { sha1 ->
                 copyToClipboard(context, "TripMap SHA1", sha1)
                 Toast.makeText(context, "已复制 SHA1 签名指纹", Toast.LENGTH_SHORT).show()
             },
             onSaveWebKey = { key ->
                 viewModel.saveCustomWebServiceKey(key)
-                showSettingsDialog = false
+                showSettingsSheet = false
             },
             onToggleDemoMap = viewModel::toggleDemoMapOverride,
-            onDismiss = { showSettingsDialog = false }
+            onDismiss = { showSettingsSheet = false }
         )
     }
 }
 
 @Composable
-private fun MeetingHubCard(
-    trip: com.tripmap.app.model.Trip,
+private fun MeetingHubSection(
+    trip: Trip,
     schedule: com.tripmap.app.engine.TripScheduleResult,
+    palette: GlassPalette,
+    onChangeTimeMode: (TimeScheduleMode) -> Unit,
     onAdjustMeetTime: (Int) -> Unit,
     onAdjustBuffer: (Int) -> Unit,
     onSelectTravelerMode: (String, TransportMode) -> Unit,
     onAdjustDepartTime: (String, Int) -> Unit,
     onEditTraveler: (Traveler) -> Unit,
     onOpenLegDetail: (String) -> Unit,
-    onLaunchNav: (ComputedLeg) -> Unit,
-    onAddTraveler: () -> Unit
+    onLaunchNav: (ComputedLeg) -> Unit
 ) {
+    GlassInnerTile(
+        palette = palette,
+        cornerRadius = 24.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Section header + Integrated Mode Travel Lens
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Flag,
+                        contentDescription = null,
+                        tint = palette.accentRose,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "多人会合调度",
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.textPrimary
+                    )
+                }
+
+                GlassSegmentedLens(
+                    options = listOf(TimeScheduleMode.BACKWARD, TimeScheduleMode.FORWARD),
+                    selectedIndex = if (trip.timeMode == TimeScheduleMode.BACKWARD) 0 else 1,
+                    onSelect = { idx ->
+                        onChangeTimeMode(if (idx == 0) TimeScheduleMode.BACKWARD else TimeScheduleMode.FORWARD)
+                    },
+                    modifier = Modifier.width(152.dp),
+                    height = 32.dp,
+                    cornerRadius = 16.dp,
+                    activeTint = palette.accentBlue,
+                    isDark = palette.isDark
+                ) { mode, selected ->
+                    Text(
+                        text = mode.label,
+                        fontSize = 11.5.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        color = if (selected) {
+                            if (palette.isDark) Color(0xFF0F172A) else Color.White
+                        } else palette.textSecondary
+                    )
+                }
+            }
+
+            // Target Meeting Time Control Strip (Backward mode)
+            AnimatedVisibility(visible = trip.timeMode == TimeScheduleMode.BACKWARD) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(palette.accentBlue.copy(alpha = if (palette.isDark) 0.16f else 0.10f))
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Schedule,
+                            contentDescription = null,
+                            tint = palette.accentBlue,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = ScheduleCalculator.formatMinuteOfDay(trip.targetMeetMinuteOfDay),
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = palette.textPrimary,
+                            style = TextStyle(fontFeatureSettings = "tnum")
+                        )
+                        Text(
+                            text = "准时碰头",
+                            fontSize = 12.sp,
+                            color = palette.textSecondary
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        SoftActionChip("-15m", palette) { onAdjustMeetTime(-15) }
+                        SoftActionChip("+15m", palette) { onAdjustMeetTime(+15) }
+                        SoftActionChip("缓冲${trip.bufferMinutes}m", palette) {
+                            onAdjustBuffer(if (trip.bufferMinutes >= 15) -15 else 5)
+                        }
+                    }
+                }
+            }
+
+            // Traveler Cards
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                schedule.travelerSchedules.forEach { tSched ->
+                    TravelerGlassRow(
+                        item = tSched,
+                        timeMode = trip.timeMode,
+                        palette = palette,
+                        onSelectMode = { mode -> onSelectTravelerMode(tSched.traveler.id, mode) },
+                        onAdjustDepart = { delta -> onAdjustDepartTime(tSched.traveler.id, delta) },
+                        onEdit = { onEditTraveler(tSched.traveler) },
+                        onOpenDetail = { tSched.leg?.let { onOpenLegDetail(it.id) } },
+                        onLaunchNav = { tSched.leg?.let { onLaunchNav(it) } }
+                    )
+                }
+            }
+
+            // Clean Sync Summary Footer
+            val isLongWait = trip.timeMode == TimeScheduleMode.FORWARD && schedule.maxWaitMinutes >= 15
+            val syncText = when (trip.timeMode) {
+                TimeScheduleMode.BACKWARD ->
+                    "按上方最晚时间出发，全员 ${ScheduleCalculator.formatMinuteOfDay(schedule.meetMinute)} 齐聚（含 ${trip.bufferMinutes} 分钟缓冲）"
+                TimeScheduleMode.FORWARD -> if (schedule.maxWaitMinutes > 0 && schedule.earliestTravelerName != null && schedule.latestTravelerName != null) {
+                    "${schedule.earliestTravelerName} 最早到，需等 ${schedule.latestTravelerName} 约 ${schedule.maxWaitMinutes} 分钟 · ${ScheduleCalculator.formatMinuteOfDay(schedule.meetMinute)} 齐聚"
+                } else {
+                    "全员预计 ${ScheduleCalculator.formatMinuteOfDay(schedule.meetMinute)} 同步会合"
+                }
+            }
+            val bannerBg = if (isLongWait) {
+                Color(0xFFF59E0B).copy(alpha = if (palette.isDark) 0.18f else 0.14f)
+            } else {
+                palette.accentEmerald.copy(alpha = if (palette.isDark) 0.18f else 0.12f)
+            }
+            val bannerFg = if (isLongWait) {
+                if (palette.isDark) Color(0xFFFCD34D) else Color(0xFF92400E)
+            } else {
+                if (palette.isDark) Color(0xFF6EE7B7) else Color(0xFF065F46)
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(bannerBg)
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    text = syncText,
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = bannerFg
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TravelerGlassRow(
+    item: TravelerSchedule,
+    timeMode: TimeScheduleMode,
+    palette: GlassPalette,
+    onSelectMode: (TransportMode) -> Unit,
+    onAdjustDepart: (Int) -> Unit,
+    onEdit: () -> Unit,
+    onOpenDetail: () -> Unit,
+    onLaunchNav: () -> Unit
+) {
+    val tColor = Color(item.traveler.colorHex)
+    val shape = RoundedCornerShape(18.dp)
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
-            .background(Color.White.copy(alpha = 0.62f))
-            .border(1.dp, Color.White.copy(alpha = 0.85f), RoundedCornerShape(22.dp))
+            .clip(shape)
+            .background(
+                if (palette.isDark) Color(0xFF0F172A).copy(alpha = 0.44f)
+                else Color.White.copy(alpha = 0.62f)
+            )
+            .border(0.8.dp, tColor.copy(alpha = 0.28f), shape)
+            .clickable { onOpenDetail() }
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -835,188 +1108,52 @@ private fun MeetingHubCard(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Flag,
-                    contentDescription = null,
-                    tint = Color(0xFFE11D48),
-                    modifier = Modifier.size(16.dp)
-                )
-                Text(
-                    text = "多人各自出发 → 第1站会合",
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color(0xFF0F172A)
-                )
-            }
-            Text(
-                text = "+ 加成员",
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = Color(0xFF2563EB),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable { onAddTraveler() }
-                    .padding(horizontal = 6.dp, vertical = 2.dp)
-            )
-        }
-
-        // Backward mode target meeting time & buffer controls
-        if (trip.timeMode == TimeScheduleMode.BACKWARD) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xFF2563EB).copy(alpha = 0.09f))
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Schedule,
-                        contentDescription = null,
-                        tint = Color(0xFF1D4ED8),
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Text(
-                        text = "约定 ${ScheduleCalculator.formatMinuteOfDay(trip.targetMeetMinuteOfDay)} 会合",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFF1E3A8A)
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TinyPillButton("-15分") { onAdjustMeetTime(-15) }
-                    TinyPillButton("+15分") { onAdjustMeetTime(+15) }
-                    TinyPillButton("缓冲${trip.bufferMinutes}m") {
-                        onAdjustBuffer(if (trip.bufferMinutes >= 15) -15 else 5)
-                    }
-                }
-            }
-        }
-
-        // Each Traveler Row
-        schedule.travelerSchedules.forEach { tSched ->
-            TravelerRowItem(
-                item = tSched,
-                timeMode = trip.timeMode,
-                onSelectMode = { mode -> onSelectTravelerMode(tSched.traveler.id, mode) },
-                onAdjustDepart = { delta -> onAdjustDepartTime(tSched.traveler.id, delta) },
-                onEdit = { onEditTraveler(tSched.traveler) },
-                onOpenDetail = { tSched.leg?.let { onOpenLegDetail(it.id) } },
-                onLaunchNav = { tSched.leg?.let { onLaunchNav(it) } }
-            )
-        }
-
-        // Sync Banner
-        val syncText = when (trip.timeMode) {
-            TimeScheduleMode.BACKWARD ->
-                "按上方最晚出门时间出发，全员可于 ${ScheduleCalculator.formatMinuteOfDay(schedule.meetMinute)} 准时会合（含 ${trip.bufferMinutes} 分钟防迟到缓冲）"
-            TimeScheduleMode.FORWARD -> if (schedule.maxWaitMinutes > 0 && schedule.earliestTravelerName != null && schedule.latestTravelerName != null) {
-                "${schedule.earliestTravelerName} 最早到，需等 ${schedule.latestTravelerName} 约 ${schedule.maxWaitMinutes} 分钟；全员预计 ${ScheduleCalculator.formatMinuteOfDay(schedule.meetMinute)} 齐聚"
-            } else {
-                "全员预计 ${ScheduleCalculator.formatMinuteOfDay(schedule.meetMinute)} 同步会合"
-            }
-        }
-
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(
-                    if (trip.timeMode == TimeScheduleMode.FORWARD && schedule.maxWaitMinutes >= 15)
-                        Color(0xFFFEF3C7)
-                    else
-                        Color(0xFFECFDF5)
-                )
-                .padding(horizontal = 10.dp, vertical = 7.dp)
-        ) {
-            Text(
-                text = syncText,
-                fontSize = 11.5.sp,
-                lineHeight = 16.sp,
-                color = if (trip.timeMode == TimeScheduleMode.FORWARD && schedule.maxWaitMinutes >= 15)
-                    Color(0xFF92400E) else Color(0xFF065F46),
-                fontWeight = FontWeight.Medium
-            )
-        }
-    }
-}
-
-@Composable
-private fun TravelerRowItem(
-    item: TravelerSchedule,
-    timeMode: TimeScheduleMode,
-    onSelectMode: (TransportMode) -> Unit,
-    onAdjustDepart: (Int) -> Unit,
-    onEdit: () -> Unit,
-    onOpenDetail: () -> Unit,
-    onLaunchNav: () -> Unit
-) {
-    val tColor = Color(item.traveler.colorHex)
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(Color.White.copy(alpha = 0.72f))
-            .border(1.dp, tColor.copy(alpha = 0.30f), RoundedCornerShape(16.dp))
-            .clickable { onOpenDetail() }
-            .padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.weight(1f)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
+                        .size(34.dp)
                         .clip(CircleShape)
-                        .background(tColor),
+                        .background(
+                            Brush.linearGradient(
+                                colors = listOf(tColor, tColor.copy(alpha = 0.78f))
+                            )
+                        )
+                        .border(1.2.dp, Color.White.copy(alpha = 0.75f), CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = item.traveler.name.take(1),
                         color = Color.White,
-                        fontSize = 13.sp,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }
                 Column {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
                             text = item.traveler.name,
-                            fontSize = 14.sp,
+                            fontSize = 15.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFF0F172A)
+                            color = palette.textPrimary
                         )
                         Icon(
                             imageVector = Icons.Rounded.Edit,
                             contentDescription = "编辑成员",
-                            tint = Color(0xFF64748B),
+                            tint = palette.textMuted,
                             modifier = Modifier
                                 .size(14.dp)
                                 .clickable { onEdit() }
                         )
                     }
                     Text(
-                        text = "起点：${item.traveler.origin.name}",
-                        fontSize = 11.5.sp,
-                        color = Color(0xFF475569),
+                        text = item.traveler.origin.name,
+                        fontSize = 12.sp,
+                        color = palette.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -1024,298 +1161,398 @@ private fun TravelerRowItem(
             }
 
             Column(horizontalAlignment = Alignment.End) {
-                if (timeMode == TimeScheduleMode.BACKWARD) {
+                Row(
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     Text(
-                        text = "${ScheduleCalculator.formatMinuteOfDay(item.departMinute)} 前出门",
-                        fontSize = 13.sp,
+                        text = ScheduleCalculator.formatMinuteOfDay(
+                            if (timeMode == TimeScheduleMode.BACKWARD) item.departMinute else item.arriveMinute
+                        ),
+                        fontSize = 17.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        color = Color(0xFFE11D48)
+                        color = if (timeMode == TimeScheduleMode.BACKWARD) palette.accentRose else palette.textPrimary,
+                        style = TextStyle(fontFeatureSettings = "tnum")
                     )
-                } else {
                     Text(
-                        text = "${ScheduleCalculator.formatMinuteOfDay(item.arriveMinute)} 到",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = Color(0xFF0F172A)
+                        text = if (timeMode == TimeScheduleMode.BACKWARD) "出门" else "到达",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (timeMode == TimeScheduleMode.BACKWARD) palette.accentRose else palette.textSecondary
                     )
                 }
                 val durText = item.leg?.let {
                     "${ScheduleCalculator.formatDurationMinutes(it.durationSec)} · ${ScheduleCalculator.formatDistance(it.distanceMeters)}"
-                } ?: "计算中..."
+                } ?: "算路中..."
                 Text(
                     text = durText,
                     fontSize = 11.sp,
-                    color = Color(0xFF64748B)
+                    color = palette.textMuted
                 )
             }
         }
 
-        // Row 2: Mode lens + forward depart stepper + Nav button
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            TransportModeCompactSelector(
+            TransportModeLens(
                 selected = item.traveler.mode,
                 accentColor = tColor,
+                isDark = palette.isDark,
                 onSelect = onSelectMode
             )
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 if (timeMode == TimeScheduleMode.FORWARD) {
-                    TinyPillButton("${ScheduleCalculator.formatMinuteOfDay(item.departMinute)}出发") {
+                    SoftActionChip("${ScheduleCalculator.formatMinuteOfDay(item.departMinute)}发", palette) {
                         onAdjustDepart(15)
                     }
                 }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(tColor.copy(alpha = 0.14f))
-                        .clickable { onLaunchNav() }
-                        .padding(horizontal = 9.dp, vertical = 6.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Navigation,
-                            contentDescription = "高德导航",
-                            tint = tColor,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Text(
-                            text = "导航",
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = tColor
-                        )
-                    }
-                }
+                NavPillButton(color = tColor, onClick = onLaunchNav)
             }
         }
     }
 }
 
 @Composable
-private fun SharedLegConnectorCard(
+private fun TimelineLegCard(
     leg: ComputedLeg,
+    palette: GlassPalette,
     isFocused: Boolean,
     onSelectMode: (TransportMode) -> Unit,
     onOpenDetail: () -> Unit,
     onLaunchNav: () -> Unit
 ) {
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 6.dp),
+        modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Timeline vertical connector spine
+        // Left Time Gutter vertical dashed connector
         Box(
             modifier = Modifier
-                .width(24.dp)
-                .height(62.dp),
+                .width(54.dp)
+                .height(74.dp),
             contentAlignment = Alignment.Center
         ) {
             Box(
                 modifier = Modifier
-                    .width(3.dp)
-                    .height(62.dp)
+                    .width(2.5.dp)
+                    .height(74.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFF2563EB).copy(alpha = if (isFocused) 0.9f else 0.4f))
+                    .background(palette.accentBlue.copy(alpha = if (isFocused) 0.90f else 0.34f))
             )
         }
 
-        Column(
+        GlassInnerTile(
+            palette = palette,
+            cornerRadius = 18.dp,
+            accentHighlight = if (isFocused) palette.accentBlue else null,
             modifier = Modifier
                 .weight(1f)
-                .clip(RoundedCornerShape(16.dp))
-                .background(
-                    if (isFocused) Color(0xFFDBEAFE).copy(alpha = 0.85f)
-                    else Color.White.copy(alpha = 0.58f)
-                )
-                .border(
-                    width = 1.dp,
-                    color = if (isFocused) Color(0xFF2563EB).copy(alpha = 0.55f) else Color.White.copy(alpha = 0.8f),
-                    shape = RoundedCornerShape(16.dp)
-                )
                 .clickable { onOpenDetail() }
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(
-                    text = "${ScheduleCalculator.formatDurationMinutes(leg.durationSec)} · ${ScheduleCalculator.formatDistance(leg.distanceMeters)} · ${leg.summary}",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color(0xFF1E293B),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF2563EB))
-                        .clickable { onLaunchNav() }
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Navigation,
-                            contentDescription = "高德导航",
-                            tint = Color.White,
-                            modifier = Modifier.size(12.dp)
+                        Text(
+                            text = ScheduleCalculator.formatDurationMinutes(leg.durationSec),
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.textPrimary
                         )
                         Text(
-                            text = "导航",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
+                            text = "· ${ScheduleCalculator.formatDistance(leg.distanceMeters)} · ${leg.summary}",
+                            fontSize = 12.sp,
+                            color = palette.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
+                    NavPillButton(color = palette.accentBlue, onClick = onLaunchNav)
                 }
-            }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TransportModeCompactSelector(
-                    selected = leg.mode,
-                    accentColor = Color(0xFF2563EB),
-                    onSelect = onSelectMode
-                )
-                Text(
-                    text = "详情 >",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color(0xFF2563EB)
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TransportModeLens(
+                        selected = leg.mode,
+                        accentColor = palette.accentBlue,
+                        isDark = palette.isDark,
+                        onSelect = onSelectMode
+                    )
+                    Text(
+                        text = "换乘详情 ›",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.accentBlue
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun WaypointStopCard(
+private fun TimelineStopRow(
     stopSchedule: StopSchedule,
+    palette: GlassPalette,
     isFirst: Boolean,
     isLast: Boolean,
+    isExpanded: Boolean,
     canDelete: Boolean,
+    onToggleExpand: () -> Unit,
+    onSetStayMinutes: (Int) -> Unit,
     onAdjustStay: (Int) -> Unit,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
     onDelete: () -> Unit
 ) {
-    val badgeColor = if (isFirst) Color(0xFFE11D48) else Color(0xFF1D4ED8)
+    val nodeColor = if (isFirst) palette.accentRose else palette.accentBlue
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(Color.White.copy(alpha = 0.78f))
-            .border(1.dp, Color.White.copy(alpha = 0.92f), RoundedCornerShape(20.dp))
-            .padding(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Top
     ) {
-        Box(
-            modifier = Modifier
-                .size(34.dp)
-                .clip(CircleShape)
-                .background(badgeColor),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = "${stopSchedule.index + 1}",
-                color = Color.White,
-                fontWeight = FontWeight.ExtraBold,
-                fontSize = 14.sp
-            )
-        }
-
-        Column(modifier = Modifier.weight(1f)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    text = stopSchedule.stop.name,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color(0xFF0F172A),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (isFirst) {
-                    Text(
-                        text = "会合点",
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFFE11D48),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(Color(0xFFFFE4E6))
-                            .padding(horizontal = 5.dp, vertical = 1.dp)
-                    )
-                }
-            }
-            Text(
-                text = "${ScheduleCalculator.formatMinuteOfDay(stopSchedule.arriveMinute)} 到  →  ${ScheduleCalculator.formatMinuteOfDay(stopSchedule.leaveMinute)} 离开",
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = Color(0xFF2563EB)
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    text = "游玩 ${stopSchedule.stop.stayMinutes} 分钟",
-                    fontSize = 11.5.sp,
-                    color = Color(0xFF475569)
-                )
-                TinyIconPill(Icons.Rounded.Remove, "减少15分钟") { onAdjustStay(-15) }
-                TinyIconPill(Icons.Rounded.Add, "增加15分钟") { onAdjustStay(+15) }
-            }
-        }
-
+        // Left Swiss Tabular Time Gutter
         Column(
+            modifier = Modifier
+                .width(54.dp)
+                .padding(top = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            if (!isFirst) {
-                TinyIconPill(Icons.Rounded.ArrowUpward, "上移") { onMoveUp() }
+            Text(
+                text = ScheduleCalculator.formatMinuteOfDay(stopSchedule.arriveMinute),
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = palette.textPrimary,
+                style = TextStyle(fontFeatureSettings = "tnum")
+            )
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(nodeColor)
+                    .border(1.5.dp, Color.White.copy(alpha = 0.85f), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (isFirst) "★" else "${stopSchedule.index + 1}",
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
             }
-            if (!isLast) {
-                TinyIconPill(Icons.Rounded.ArrowDownward, "下移") { onMoveDown() }
-            }
-            if (canDelete) {
-                TinyIconPill(Icons.Rounded.DeleteOutline, "删除", tint = Color(0xFFEF4444)) { onDelete() }
+            Text(
+                text = ScheduleCalculator.formatMinuteOfDay(stopSchedule.leaveMinute),
+                fontSize = 11.sp,
+                color = palette.textMuted,
+                style = TextStyle(fontFeatureSettings = "tnum")
+            )
+        }
+
+        // Right Clean Expandable Stop Card (zero permanent CRUD button clutter!)
+        GlassInnerTile(
+            palette = palette,
+            cornerRadius = 20.dp,
+            accentHighlight = if (isFirst) palette.accentRose else null,
+            modifier = Modifier
+                .weight(1f)
+                .clickable { onToggleExpand() }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = stopSchedule.stop.name,
+                                fontSize = 15.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = palette.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (isFirst) {
+                                Text(
+                                    text = "会合点",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = palette.accentRose,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(palette.accentRose.copy(alpha = 0.14f))
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        if (stopSchedule.stop.note.isNotBlank()) {
+                            Text(
+                                text = stopSchedule.stop.note,
+                                fontSize = 12.sp,
+                                color = palette.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        } else {
+                            Text(
+                                text = stopSchedule.stop.address,
+                                fontSize = 11.5.sp,
+                                color = palette.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        val stayLabel = if (stopSchedule.stop.stayMinutes >= 60) {
+                            val h = stopSchedule.stop.stayMinutes / 60
+                            val m = stopSchedule.stop.stayMinutes % 60
+                            if (m == 0) "${h}h" else "${h}h${m}m"
+                        } else "${stopSchedule.stop.stayMinutes}m"
+                        Text(
+                            text = "玩 $stayLabel",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.accentBlue,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(palette.accentBlue.copy(alpha = 0.12f))
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                        Icon(
+                            imageVector = if (isExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = "展开编辑",
+                            tint = palette.textMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                // Expandable Edit Drawer (Stay presets + Reorder + Delete)
+                AnimatedVisibility(
+                    visible = isExpanded,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(top = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        HorizontalDivider(color = palette.divider)
+
+                        // Quick Stay Duration Presets
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            listOf(30 to "30分", 60 to "1小时", 90 to "1.5h", 120 to "2小时", 180 to "3小时").forEach { (mins, text) ->
+                                val active = stopSchedule.stop.stayMinutes == mins
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(
+                                            if (active) palette.accentBlue
+                                            else palette.textPrimary.copy(alpha = 0.06f)
+                                        )
+                                        .clickable { onSetStayMinutes(mins) }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        text = text,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (active) Color.White else palette.textSecondary
+                                    )
+                                }
+                            }
+                            SoftActionChip("-15m", palette) { onAdjustStay(-15) }
+                            SoftActionChip("+15m", palette) { onAdjustStay(+15) }
+                        }
+
+                        // Clean Reorder & Remove Actions
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (!isFirst) {
+                                ActionOutlinePill(
+                                    icon = Icons.Rounded.ArrowUpward,
+                                    label = "上移",
+                                    palette = palette,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = onMoveUp
+                                )
+                            }
+                            if (!isLast) {
+                                ActionOutlinePill(
+                                    icon = Icons.Rounded.ArrowDownward,
+                                    label = "下移",
+                                    palette = palette,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = onMoveDown
+                                )
+                            }
+                            if (canDelete) {
+                                ActionOutlinePill(
+                                    icon = Icons.Rounded.DeleteOutline,
+                                    label = "移除",
+                                    palette = palette,
+                                    modifier = Modifier.weight(1f),
+                                    tint = Color(0xFFEF4444),
+                                    onClick = onDelete
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun TransportModeCompactSelector(
+private fun TransportModeLens(
     selected: TransportMode,
     accentColor: Color,
+    isDark: Boolean,
     onSelect: (TransportMode) -> Unit
 ) {
     val modes = listOf(
@@ -1328,16 +1565,17 @@ private fun TransportModeCompactSelector(
         options = modes,
         selectedIndex = modes.indexOf(selected).coerceAtLeast(0),
         onSelect = { idx -> onSelect(modes[idx]) },
-        modifier = Modifier.width(156.dp),
-        height = 30.dp,
-        cornerRadius = 15.dp,
-        activeTint = accentColor
+        modifier = Modifier.width(164.dp),
+        height = 32.dp,
+        cornerRadius = 16.dp,
+        activeTint = accentColor,
+        isDark = isDark
     ) { mode, isSelected ->
         Icon(
             imageVector = transportIcon(mode),
             contentDescription = mode.label,
-            tint = if (isSelected) Color.White else Color(0xFF475569),
-            modifier = Modifier.size(15.dp)
+            tint = if (isSelected) Color.White else if (isDark) Color(0xFF94A3B8) else Color(0xFF475569),
+            modifier = Modifier.size(16.dp)
         )
     }
 }
@@ -1345,105 +1583,270 @@ private fun TransportModeCompactSelector(
 private fun transportIcon(mode: TransportMode): ImageVector = when (mode) {
     TransportMode.TRANSIT -> Icons.Rounded.DirectionsTransit
     TransportMode.DRIVING -> Icons.Rounded.DirectionsCar
-    TransportMode.WALKING -> Icons.Rounded.DirectionsWalk
-    TransportMode.RIDING -> Icons.Rounded.DirectionsBike
+    TransportMode.WALKING -> Icons.AutoMirrored.Rounded.DirectionsWalk
+    TransportMode.RIDING -> Icons.AutoMirrored.Rounded.DirectionsBike
 }
 
 @Composable
-private fun TinyPillButton(label: String, onClick: () -> Unit) {
+private fun NavPillButton(color: Color, onClick: () -> Unit) {
+    val haptic = LocalHapticFeedback.current
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(color.copy(alpha = 0.16f))
+            .border(0.8.dp, color.copy(alpha = 0.36f), RoundedCornerShape(14.dp))
+            .clickable {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Navigation,
+            contentDescription = "高德导航",
+            tint = color,
+            modifier = Modifier.size(13.dp)
+        )
+        Text(
+            text = "导航",
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Bold,
+            color = color
+        )
+    }
+}
+
+@Composable
+private fun SoftActionChip(label: String, palette: GlassPalette, onClick: () -> Unit) {
+    val haptic = LocalHapticFeedback.current
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(Color.White.copy(alpha = 0.82f))
-            .border(0.8.dp, Color(0xFFCBD5E1), RoundedCornerShape(10.dp))
-            .clickable { onClick() }
-            .padding(horizontal = 7.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(11.dp))
+            .background(
+                if (palette.isDark) Color.White.copy(alpha = 0.12f)
+                else Color.White.copy(alpha = 0.80f)
+            )
+            .border(0.7.dp, palette.innerTileBorder, RoundedCornerShape(11.dp))
+            .clickable {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
+            .padding(horizontal = 8.dp, vertical = 5.dp)
     ) {
         Text(
             text = label,
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
-            color = Color(0xFF1E293B)
+            color = palette.textPrimary
         )
     }
 }
 
 @Composable
-private fun TinyIconPill(
+private fun ActionOutlinePill(
     icon: ImageVector,
-    description: String,
-    tint: Color = Color(0xFF334155),
+    label: String,
+    palette: GlassPalette,
+    modifier: Modifier = Modifier,
+    tint: Color = palette.textPrimary,
     onClick: () -> Unit
 ) {
-    Box(
-        modifier = Modifier
-            .size(24.dp)
-            .clip(CircleShape)
-            .background(Color(0xFFF1F5F9))
-            .clickable { onClick() },
-        contentAlignment = Alignment.Center
+    val haptic = LocalHapticFeedback.current
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(tint.copy(alpha = 0.09f))
+            .clickable {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
+            .padding(vertical = 8.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = description,
-            tint = tint,
-            modifier = Modifier.size(14.dp)
-        )
+        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(15.dp))
+        Spacer(modifier = Modifier.width(4.dp))
+        Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = tint)
     }
 }
 
+/**
+ * Edge-to-edge Slide-Up Liquid Glass Sheet replacing clunky centered dialogs.
+ */
 @Composable
-private fun GlassModalDialog(
+private fun GlassBottomModalSheet(
     title: String,
+    subtitle: String? = null,
+    palette: GlassPalette,
     onDismiss: () -> Unit,
     content: @Composable () -> Unit
 ) {
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
-        LiquidGlassSurface(
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 24.dp)
-                .heightIn(max = 620.dp),
-            cornerRadius = 26.dp,
-            material = GlassMaterial.CLEAR,
-            tintColor = Color(0xFFF8FBFF),
-            tintAlpha = 0.84f,
-            blurRadius = 24.dp,
-            bezelWidth = 18.dp,
-            refractionStrength = 12.dp
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.36f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss
+                )
         ) {
-            Column(
+            val shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp)
+            Box(
                 modifier = Modifier
+                    .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = title,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFF0F172A)
+                    .heightIn(max = 660.dp)
+                    .clip(shape)
+                    .background(
+                        if (palette.isDark) Color(0xF00F172A)
+                        else Color(0xF5F8FBFF)
                     )
-                    TinyIconPill(Icons.Rounded.Close, "关闭") { onDismiss() }
+                    .border(
+                        width = 1.dp,
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = if (palette.isDark) 0.35f else 0.95f),
+                                Color.Transparent
+                            )
+                        ),
+                        shape = shape
+                    )
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
+                    .navigationBarsPadding()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    // Sheet grabber pill
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .width(40.dp)
+                            .height(4.dp)
+                            .clip(CircleShape)
+                            .background(palette.textMuted.copy(alpha = 0.35f))
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = title,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = palette.textPrimary
+                            )
+                            if (subtitle != null) {
+                                Text(
+                                    text = subtitle,
+                                    fontSize = 12.sp,
+                                    color = palette.textSecondary
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(palette.textPrimary.copy(alpha = 0.08f))
+                                .clickable { onDismiss() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "关闭",
+                                tint = palette.textSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                    content()
                 }
-                content()
             }
         }
     }
 }
 
 @Composable
-private fun PoiPickerDialog(
+private fun GlassPillInput(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    palette: GlassPalette,
+    modifier: Modifier = Modifier,
+    leadingIcon: ImageVector? = null,
+    isLoading: Boolean = false,
+    singleLine: Boolean = true
+) {
+    val shape = RoundedCornerShape(16.dp)
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(
+                if (palette.isDark) Color(0xFF1E293B).copy(alpha = 0.85f)
+                else Color(0xFF0F172A).copy(alpha = 0.055f)
+            )
+            .border(0.8.dp, palette.innerTileBorder, shape)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        if (leadingIcon != null) {
+            Icon(
+                imageVector = leadingIcon,
+                contentDescription = null,
+                tint = palette.textMuted,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+        Box(modifier = Modifier.weight(1f)) {
+            if (value.isEmpty()) {
+                Text(placeholder, fontSize = 13.5.sp, color = palette.textMuted)
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = singleLine,
+                textStyle = TextStyle(
+                    color = palette.textPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium
+                ),
+                cursorBrush = SolidColor(palette.accentBlue),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        if (isLoading) {
+            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.accentBlue)
+        }
+    }
+}
+
+@Composable
+private fun PoiPickerSheet(
     title: String,
     city: String,
+    palette: GlassPalette,
     results: List<PoiPlace>,
     isSearching: Boolean,
     onQueryChange: (String) -> Unit,
@@ -1452,61 +1855,59 @@ private fun PoiPickerDialog(
 ) {
     var query by remember { mutableStateOf("") }
 
-    GlassModalDialog(title = "$title（$city）", onDismiss = onDismiss) {
-        OutlinedTextField(
+    GlassBottomModalSheet(title = title, subtitle = "搜索 $city 景点、美食、车站或地铁口", palette = palette, onDismiss = onDismiss) {
+        GlassPillInput(
             value = query,
             onValueChange = {
                 query = it
                 onQueryChange(it)
             },
-            modifier = Modifier.fillMaxWidth(),
-            placeholder = { Text("输入景点、餐厅、地铁站名...", fontSize = 13.sp) },
-            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-            trailingIcon = {
-                if (isSearching) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                }
-            },
-            singleLine = true,
-            shape = RoundedCornerShape(16.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = Color.White.copy(alpha = 0.75f),
-                unfocusedContainerColor = Color.White.copy(alpha = 0.65f)
-            )
+            placeholder = "例如：陶陶居、北京路、广州塔...",
+            palette = palette,
+            leadingIcon = Icons.Rounded.Search,
+            isLoading = isSearching
         )
 
         LazyColumn(
-            modifier = Modifier.heightIn(max = 360.dp),
+            modifier = Modifier.heightIn(max = 380.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             items(results, key = { it.id }) { place ->
-                Row(
+                GlassInnerTile(
+                    palette = palette,
+                    cornerRadius = 16.dp,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color.White.copy(alpha = 0.75f))
                         .clickable { onSelectPlace(place) }
-                        .padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Place,
-                        contentDescription = null,
-                        tint = Color(0xFF2563EB),
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(place.name, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0F172A))
-                        Text(
-                            place.address,
-                            fontSize = 11.5.sp,
-                            color = Color(0xFF64748B),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(palette.accentBlue.copy(alpha = 0.12f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.Place, contentDescription = null, tint = palette.accentBlue, modifier = Modifier.size(18.dp))
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(place.name, fontSize = 14.5.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
+                            Text(
+                                place.address,
+                                fontSize = 11.5.sp,
+                                color = palette.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(Icons.Rounded.Add, contentDescription = "添加", tint = palette.accentBlue, modifier = Modifier.size(20.dp))
                     }
-                    Icon(Icons.Rounded.Add, contentDescription = "添加", tint = Color(0xFF2563EB))
                 }
             }
         }
@@ -1514,9 +1915,10 @@ private fun PoiPickerDialog(
 }
 
 @Composable
-private fun TravelerEditorDialog(
+private fun TravelerEditorSheet(
     existing: Traveler?,
     city: String,
+    palette: GlassPalette,
     poiResults: List<PoiPlace>,
     isSearchingPoi: Boolean,
     canDelete: Boolean,
@@ -1530,156 +1932,160 @@ private fun TravelerEditorDialog(
         mutableStateOf(existing?.origin ?: GuangzhouDemoData.guangzhouPoiPresets.last())
     }
     var selectedMode by remember { mutableStateOf(existing?.mode ?: TransportMode.TRANSIT) }
-    var selectedColor by remember {
-        mutableStateOf(existing?.colorHex ?: TravelerColorPalette.first())
-    }
+    var selectedColor by remember { mutableStateOf(existing?.colorHex ?: TravelerColorPalette.first()) }
     var departMinute by remember { mutableIntStateOf(existing?.departMinuteOfDay ?: (9 * 60 + 30)) }
     var query by remember { mutableStateOf("") }
 
-    GlassModalDialog(
+    GlassBottomModalSheet(
         title = if (existing == null) "添加同行成员" else "编辑成员 · ${existing.name}",
+        palette = palette,
         onDismiss = onDismiss
     ) {
         Column(
             modifier = Modifier.verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            OutlinedTextField(
+            GlassPillInput(
                 value = name,
                 onValueChange = { name = it },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("成员昵称") },
-                placeholder = { Text("例如：小明 / 阿杰") },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp)
+                placeholder = "输入成员昵称（如：阿杰 / 小美）",
+                palette = palette
             )
 
-            // Color picker row
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("专属颜色", fontSize = 12.sp, color = Color(0xFF475569))
-                TravelerColorPalette.forEach { hex ->
-                    val chosen = hex == selectedColor
-                    Box(
-                        modifier = Modifier
-                            .size(if (chosen) 28.dp else 22.dp)
-                            .clip(CircleShape)
-                            .background(Color(hex))
-                            .border(
-                                width = if (chosen) 2.5.dp else 1.dp,
-                                color = Color.White,
-                                shape = CircleShape
-                            )
-                            .clickable { selectedColor = hex }
-                    )
-                }
-            }
-
-            // Mode selector
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("偏好出行方式", fontSize = 12.sp, color = Color(0xFF475569))
-                TransportModeCompactSelector(
+                Text("路线配色", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = palette.textSecondary)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TravelerColorPalette.forEach { hex ->
+                        val chosen = hex == selectedColor
+                        Box(
+                            modifier = Modifier
+                                .size(if (chosen) 30.dp else 24.dp)
+                                .clip(CircleShape)
+                                .background(Color(hex))
+                                .border(if (chosen) 2.5.dp else 1.dp, Color.White, CircleShape)
+                                .clickable { selectedColor = hex },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (chosen) {
+                                Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("出行方式", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = palette.textSecondary)
+                TransportModeLens(
                     selected = selectedMode,
                     accentColor = Color(selectedColor),
+                    isDark = palette.isDark,
                     onSelect = { selectedMode = it }
                 )
             }
 
-            // Depart time (for forward mode)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("正向出发时间：${ScheduleCalculator.formatMinuteOfDay(departMinute)}", fontSize = 12.sp, color = Color(0xFF475569))
+                Text(
+                    text = "正向出发：${ScheduleCalculator.formatMinuteOfDay(departMinute)}",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textSecondary,
+                    style = TextStyle(fontFeatureSettings = "tnum")
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TinyPillButton("-15分") { departMinute = (departMinute - 15).coerceAtLeast(300) }
-                    TinyPillButton("+15分") { departMinute = (departMinute + 15).coerceAtMost(1400) }
+                    SoftActionChip("-15m", palette) { departMinute = (departMinute - 15).coerceAtLeast(300) }
+                    SoftActionChip("+15m", palette) { departMinute = (departMinute + 15).coerceAtMost(1400) }
                 }
             }
 
-            // Origin picker
-            Text("出发起点：${selectedOrigin.name}", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0F172A))
-            OutlinedTextField(
+            Text(
+                text = "当前起点：${selectedOrigin.name}",
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = palette.textPrimary
+            )
+
+            GlassPillInput(
                 value = query,
                 onValueChange = {
                     query = it
                     onQueryChange(it)
                 },
-                modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("搜索 $city 出发地（机场/高铁站/酒店）...", fontSize = 12.sp) },
-                trailingIcon = {
-                    if (isSearchingPoi) CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp)
+                placeholder = "搜索 $city 起点（机场/高铁站/酒店）...",
+                palette = palette,
+                leadingIcon = Icons.Rounded.Search,
+                isLoading = isSearchingPoi
             )
 
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 poiResults.take(5).forEach { place ->
                     val isSelected = place.id == selectedOrigin.id
-                    Row(
+                    GlassInnerTile(
+                        palette = palette,
+                        cornerRadius = 14.dp,
+                        accentHighlight = if (isSelected) palette.accentBlue else null,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (isSelected) Color(0xFFDBEAFE) else Color.White.copy(alpha = 0.72f))
                             .clickable { selectedOrigin = place }
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(place.name, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF0F172A))
-                            Text(place.address, fontSize = 11.sp, color = Color(0xFF64748B), maxLines = 1)
-                        }
-                        if (isSelected) {
-                            Text("已选", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF2563EB))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(place.name, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
+                                Text(place.address, fontSize = 11.sp, color = palette.textMuted, maxLines = 1)
+                            }
+                            if (isSelected) {
+                                Icon(Icons.Rounded.Check, contentDescription = null, tint = palette.accentBlue, modifier = Modifier.size(18.dp))
+                            }
                         }
                     }
                 }
             }
 
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 if (canDelete) {
-                    GlassPressButton(
-                        onClick = onDelete,
-                        cornerRadius = 16.dp,
-                        material = GlassMaterial.TINTED,
-                        tintColor = Color(0xFFEF4444),
-                        tintAlpha = 0.78f
-                    ) {
-                        Text(
-                            text = "移除",
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
-                        )
-                    }
-                }
-                GlassPressButton(
-                    onClick = { onSave(name, selectedOrigin, selectedMode, selectedColor, departMinute) },
-                    modifier = Modifier.weight(1f),
-                    cornerRadius = 16.dp,
-                    material = GlassMaterial.TINTED,
-                    tintColor = Color(0xFF2563EB),
-                    tintAlpha = 0.85f
-                ) {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 12.dp),
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color(0xFFEF4444).copy(alpha = 0.14f))
+                            .clickable { onDelete() }
+                            .padding(horizontal = 18.dp, vertical = 13.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text("保存成员", color = Color.White, fontWeight = FontWeight.Bold)
+                        Text("移除", color = Color(0xFFEF4444), fontWeight = FontWeight.Bold)
                     }
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Brush.horizontalGradient(listOf(Color(0xFF2563EB), Color(0xFF0EA5E9))))
+                        .clickable { onSave(name, selectedOrigin, selectedMode, selectedColor, departMinute) }
+                        .padding(vertical = 13.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("保存成员", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
                 }
             }
         }
@@ -1687,45 +2093,51 @@ private fun TravelerEditorDialog(
 }
 
 @Composable
-private fun LegDetailDialog(
+private fun LegDetailSheet(
     leg: ComputedLeg,
+    palette: GlassPalette,
     onSelectTransitOption: (Int) -> Unit,
     onLaunchNav: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    GlassModalDialog(title = "${leg.fromName} → ${leg.toName}", onDismiss = onDismiss) {
+    GlassBottomModalSheet(
+        title = "${leg.fromName} → ${leg.toName}",
+        subtitle = "${leg.mode.label} · ${ScheduleCalculator.formatDurationMinutes(leg.durationSec)} · ${ScheduleCalculator.formatDistance(leg.distanceMeters)}",
+        palette = palette,
+        onDismiss = onDismiss
+    ) {
         Column(
             modifier = Modifier.verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xFF2563EB).copy(alpha = 0.08f))
-                    .padding(12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            GlassInnerTile(
+                palette = palette,
+                cornerRadius = 18.dp,
+                accentHighlight = palette.accentBlue,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Column {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(leg.summary, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
+                        Text(
+                            text = if (leg.isLiveAmapData) "数据来源：高德实时路径规划" else "数据来源：广州演示路线估算",
+                            fontSize = 11.5.sp,
+                            color = palette.textMuted
+                        )
+                    }
                     Text(
-                        text = "${leg.mode.label} · ${ScheduleCalculator.formatDurationMinutes(leg.durationSec)}",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFF0F172A)
-                    )
-                    Text(
-                        text = "${ScheduleCalculator.formatDistance(leg.distanceMeters)} · ${leg.summary}",
-                        fontSize = 12.sp,
-                        color = Color(0xFF475569)
+                        text = if (leg.costYuan > 0.0) "约 ¥${leg.costYuan.roundToInt()}" else "免费",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = palette.accentBlue
                     )
                 }
-                Text(
-                    text = if (leg.costYuan > 0.0) "约 ¥${leg.costYuan.roundToInt()}" else "免费",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = Color(0xFF1D4ED8)
-                )
             }
 
             if (leg.transitOptions.size > 1) {
@@ -1734,151 +2146,142 @@ private fun LegDetailDialog(
                     selectedIndex = leg.selectedOptionIndex,
                     onSelect = onSelectTransitOption,
                     modifier = Modifier.fillMaxWidth(),
-                    height = 38.dp
+                    height = 38.dp,
+                    activeTint = palette.accentBlue,
+                    isDark = palette.isDark
                 ) { opt, selected ->
                     Text(
                         text = "${opt.label} ${ScheduleCalculator.formatDurationMinutes(opt.durationSec)}",
-                        fontSize = 11.5.sp,
+                        fontSize = 12.sp,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        color = if (selected) Color.White else Color(0xFF1E293B),
+                        color = if (selected) {
+                            if (palette.isDark) Color(0xFF0F172A) else Color.White
+                        } else palette.textSecondary,
                         maxLines = 1
                     )
                 }
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 leg.steps.forEachIndexed { idx, step ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color.White.copy(alpha = 0.72f))
-                            .padding(10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.Top
-                    ) {
-                        Text(
-                            text = "${idx + 1}",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White,
+                    GlassInnerTile(palette = palette, cornerRadius = 14.dp, modifier = Modifier.fillMaxWidth()) {
+                        Row(
                             modifier = Modifier
-                                .size(20.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFF0EA5E9))
-                                .padding(top = 2.dp),
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(step.instruction, fontSize = 13.sp, color = Color(0xFF0F172A))
-                            if (step.distanceMeters > 0) {
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.accentBlue),
+                                contentAlignment = Alignment.Center
+                            ) {
                                 Text(
-                                    text = "${step.modeHint} · ${ScheduleCalculator.formatDistance(step.distanceMeters)}",
-                                    fontSize = 11.sp,
-                                    color = Color(0xFF64748B)
+                                    text = "${idx + 1}",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White
                                 )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(step.instruction, fontSize = 13.5.sp, color = palette.textPrimary, fontWeight = FontWeight.Medium)
+                                if (step.distanceMeters > 0) {
+                                    Text(
+                                        text = "${step.modeHint} · ${ScheduleCalculator.formatDistance(step.distanceMeters)}",
+                                        fontSize = 11.5.sp,
+                                        color = palette.textMuted
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
 
-            // "Drag" Liquid Glass Slide-to-Navigate Control
+            Spacer(modifier = Modifier.height(2.dp))
             GlassSlideToNavigate(
                 label = "向右滑动 · 唤起高德实时导航",
-                onConfirmed = onLaunchNav
+                onConfirmed = onLaunchNav,
+                isDark = palette.isDark
             )
         }
     }
 }
 
 @Composable
-private fun ShareTripDialog(
+private fun ShareTripSheet(
     shareCode: String,
+    palette: GlassPalette,
     onCopyCode: (String) -> Unit,
     onImportCode: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     var importText by remember { mutableStateOf("") }
 
-    GlassModalDialog(title = "无服务器分享 / 导入行程", onDismiss = onDismiss) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(
-                text = "复制下方压缩行程码发到微信群，朋友粘贴即可导入全员起点、路线与时间轴：",
-                fontSize = 12.sp,
-                color = Color(0xFF475569)
-            )
+    GlassBottomModalSheet(
+        title = "无服务器分享行程",
+        subtitle = "复制口令发微信群，同行朋友粘贴即可完整导入",
+        palette = palette,
+        onDismiss = onDismiss
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            GlassInnerTile(palette = palette, cornerRadius = 16.dp, modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = shareCode,
+                    fontSize = 11.5.sp,
+                    color = palette.textSecondary,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFFF1F5F9))
-                    .padding(10.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Brush.horizontalGradient(listOf(Color(0xFF059669), Color(0xFF10B981))))
+                    .clickable { onCopyCode(shareCode) }
+                    .padding(vertical = 13.dp),
+                contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = shareCode,
-                    fontSize = 11.sp,
-                    color = Color(0xFF334155),
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            GlassPressButton(
-                onClick = { onCopyCode(shareCode) },
-                modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 16.dp,
-                material = GlassMaterial.TINTED,
-                tintColor = Color(0xFF10B981),
-                tintAlpha = 0.85f
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 12.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
                     Text("一键复制行程码发微信", color = Color.White, fontWeight = FontWeight.Bold)
                 }
             }
 
-            HorizontalDivider()
+            HorizontalDivider(color = palette.divider)
 
-            Text("或粘贴朋友发来的行程码导入：", fontSize = 12.sp, color = Color(0xFF475569))
-            OutlinedTextField(
+            GlassPillInput(
                 value = importText,
                 onValueChange = { importText = it },
-                modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("粘贴 TRIP1://... 文本", fontSize = 12.sp) },
-                maxLines = 3,
-                shape = RoundedCornerShape(14.dp)
+                placeholder = "或粘贴朋友发来的 TRIP1://... 行程码",
+                palette = palette,
+                singleLine = false
             )
-            GlassPressButton(
-                onClick = { onImportCode(importText) },
-                modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 16.dp,
-                material = GlassMaterial.TINTED,
-                tintColor = Color(0xFF2563EB),
-                tintAlpha = 0.85f
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Brush.horizontalGradient(listOf(Color(0xFF2563EB), Color(0xFF0EA5E9))))
+                    .clickable { onImportCode(importText) }
+                    .padding(vertical = 13.dp),
+                contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 12.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("导入此行程", color = Color.White, fontWeight = FontWeight.Bold)
-                }
+                Text("导入此行程", color = Color.White, fontWeight = FontWeight.Bold)
             }
         }
     }
 }
 
 @Composable
-private fun TripSwitcherDialog(
-    trips: List<com.tripmap.app.model.Trip>,
+private fun TripSwitcherSheet(
+    trips: List<Trip>,
     activeTripId: String,
+    palette: GlassPalette,
     onSelect: (String) -> Unit,
     onCreate: (String, String) -> Unit,
     onDismiss: () -> Unit
@@ -1886,77 +2289,76 @@ private fun TripSwitcherDialog(
     var newTitle by remember { mutableStateOf("") }
     var newCity by remember { mutableStateOf("广州") }
 
-    GlassModalDialog(title = "我的旅行规划", onDismiss = onDismiss) {
+    GlassBottomModalSheet(title = "我的旅行规划", palette = palette, onDismiss = onDismiss) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             trips.forEach { t ->
                 val isCurrent = t.id == activeTripId
-                Row(
+                GlassInnerTile(
+                    palette = palette,
+                    cornerRadius = 16.dp,
+                    accentHighlight = if (isCurrent) palette.accentBlue else null,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(if (isCurrent) Color(0xFFDBEAFE) else Color.White.copy(alpha = 0.72f))
                         .clickable { onSelect(t.id) }
-                        .padding(12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
-                        Text(t.title, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Color(0xFF0F172A))
-                        Text("${t.city} · ${t.travelers.size}人 · ${t.stops.size}站", fontSize = 11.5.sp, color = Color(0xFF64748B))
-                    }
-                    if (isCurrent) {
-                        Text("当前", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF2563EB))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(t.title, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = palette.textPrimary)
+                            Text("${t.city} · ${t.travelers.size}人 · ${t.stops.size}个途经点", fontSize = 12.sp, color = palette.textSecondary)
+                        }
+                        if (isCurrent) {
+                            Icon(Icons.Rounded.Check, contentDescription = null, tint = palette.accentBlue)
+                        }
                     }
                 }
             }
 
-            HorizontalDivider()
+            HorizontalDivider(color = palette.divider)
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
+                GlassPillInput(
                     value = newTitle,
                     onValueChange = { newTitle = it },
-                    modifier = Modifier.weight(1.4f),
-                    placeholder = { Text("新行程名称", fontSize = 12.sp) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp)
+                    placeholder = "新行程名（如：深圳周末游）",
+                    palette = palette,
+                    modifier = Modifier.weight(1.5f)
                 )
-                OutlinedTextField(
+                GlassPillInput(
                     value = newCity,
                     onValueChange = { newCity = it },
-                    modifier = Modifier.weight(0.8f),
-                    placeholder = { Text("城市", fontSize = 12.sp) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp)
+                    placeholder = "城市",
+                    palette = palette,
+                    modifier = Modifier.weight(0.75f)
                 )
             }
-            GlassPressButton(
-                onClick = { onCreate(newTitle, newCity) },
-                modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 16.dp,
-                material = GlassMaterial.TINTED,
-                tintColor = Color(0xFF2563EB),
-                tintAlpha = 0.85f
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Brush.horizontalGradient(listOf(Color(0xFF2563EB), Color(0xFF0EA5E9))))
+                    .clickable { onCreate(newTitle, newCity) }
+                    .padding(vertical = 13.dp),
+                contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 11.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("+ 创建新行程", color = Color.White, fontWeight = FontWeight.Bold)
-                }
+                Text("+ 创建新行程", color = Color.White, fontWeight = FontWeight.Bold)
             }
         }
     }
 }
 
 @Composable
-private fun SettingsDialog(
+private fun SettingsSheet(
     customWebKey: String,
     hasBuildAndroidKey: Boolean,
     forceDemoMap: Boolean,
     signingSha1: String,
+    palette: GlassPalette,
     onCopySha1: (String) -> Unit,
     onSaveWebKey: (String) -> Unit,
     onToggleDemoMap: () -> Unit,
@@ -1965,35 +2367,31 @@ private fun SettingsDialog(
     var keyInput by remember { mutableStateOf(customWebKey) }
     val agslActive = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
 
-    GlassModalDialog(title = "高德 Key & 材质状态", onDismiss = onDismiss) {
+    GlassBottomModalSheet(
+        title = "高德 Key 与材质引擎",
+        subtitle = if (agslActive) "Android ${Build.VERSION.RELEASE} · AGSL 光学折射已激活" else "兼容磨砂模式",
+        palette = palette,
+        onDismiss = onDismiss
+    ) {
         Column(
             modifier = Modifier.verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xFFF1F5F9))
-                    .padding(10.dp)
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            GlassInnerTile(palette = palette, cornerRadius = 16.dp, modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     Text(
-                        text = if (agslActive) "✨ Liquid Glass 光学折射：已开启 (Android ${Build.VERSION.RELEASE} AGSL)"
-                        else "Liquid Glass：兼容磨砂模式 (Android ${Build.VERSION.RELEASE})",
+                        text = if (hasBuildAndroidKey) "🗺️ 高德 Android 底图 Key：已内置" else "🗺️ 高德 Android 底图 Key：未填（当前为广州矢量演示底图）",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.textPrimary
+                    )
+                    Text(
+                        text = "包名 PackageName：com.tripmap.app",
                         fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFF0F172A)
-                    )
-                    Text(
-                        text = if (hasBuildAndroidKey) "🗺️ 高德 Android 底图 Key：已配置" else "🗺️ 高德 Android 底图 Key：未填（当前使用广州演示底图）",
-                        fontSize = 11.5.sp,
-                        color = Color(0xFF475569)
-                    )
-                    Text(
-                        text = "📦 包名：com.tripmap.app",
-                        fontSize = 11.5.sp,
-                        color = Color(0xFF475569)
+                        color = palette.textSecondary
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -2001,53 +2399,46 @@ private fun SettingsDialog(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "🔑 SHA1: $signingSha1",
-                            fontSize = 10.5.sp,
-                            color = Color(0xFF334155),
+                            text = "SHA1: $signingSha1",
+                            fontSize = 11.sp,
+                            color = palette.textMuted,
                             modifier = Modifier.weight(1f),
                             maxLines = 2
                         )
-                        TinyPillButton("复制") { onCopySha1(signingSha1) }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        SoftActionChip("复制 SHA1", palette) { onCopySha1(signingSha1) }
                     }
                 }
             }
 
             Text(
-                text = "高德 Web 服务 Key（粘贴后立即切换真实地铁/打车/步行/骑行算路与 POI 搜索，无需重新打包）：",
+                text = "高德 Web 服务 Key（粘贴保存即刻启用全国真实搜索与实时公交/打车算路）：",
                 fontSize = 12.sp,
-                color = Color(0xFF475569)
+                color = palette.textSecondary
             )
-            OutlinedTextField(
+            GlassPillInput(
                 value = keyInput,
                 onValueChange = { keyInput = it },
-                modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("粘贴高德 Web服务 Key（留空则用广州演示数据）", fontSize = 12.sp) },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp)
+                placeholder = "粘贴高德「Web服务」Key（留空用演示数据）",
+                palette = palette
             )
 
             if (hasBuildAndroidKey) {
-                TinyPillButton(if (forceDemoMap) "切回高德实时底图" else "临时切换广州演示底图") {
+                SoftActionChip(if (forceDemoMap) "切回高德实时底图" else "临时查看演示矢量底图", palette) {
                     onToggleDemoMap()
                 }
             }
 
-            GlassPressButton(
-                onClick = { onSaveWebKey(keyInput) },
-                modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 16.dp,
-                material = GlassMaterial.TINTED,
-                tintColor = Color(0xFF2563EB),
-                tintAlpha = 0.85f
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Brush.horizontalGradient(listOf(Color(0xFF2563EB), Color(0xFF0EA5E9))))
+                    .clickable { onSaveWebKey(keyInput) }
+                    .padding(vertical = 13.dp),
+                contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 12.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("保存并重新计算路线", color = Color.White, fontWeight = FontWeight.Bold)
-                }
+                Text("保存并重新算路", color = Color.White, fontWeight = FontWeight.Bold)
             }
         }
     }

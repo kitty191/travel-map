@@ -1,8 +1,20 @@
 package com.tripmap.app.ui.map
 
 import android.graphics.Color as AndroidColor
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -27,6 +39,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
@@ -34,7 +47,6 @@ import androidx.lifecycle.LifecycleEventObserver
 import com.amap.api.maps.AMap
 import com.amap.api.maps.CameraUpdateFactory
 import com.amap.api.maps.TextureMapView
-import com.amap.api.maps.model.BitmapDescriptorFactory
 import com.amap.api.maps.model.CameraPosition
 import com.amap.api.maps.model.LatLng
 import com.amap.api.maps.model.LatLngBounds
@@ -45,17 +57,19 @@ import com.tripmap.app.engine.ScheduleCalculator
 import com.tripmap.app.engine.TripScheduleResult
 import com.tripmap.app.model.ComputedLeg
 import com.tripmap.app.model.LatLngPoint
-import com.tripmap.app.model.LegType
 import com.tripmap.app.model.Trip
+import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.max
+import kotlin.math.sin
 
 /**
- * Unified Map Layer:
- * - Automatically mounts real AMap TextureMapView (compatible with Android 13+ AGSL Liquid Glass!)
- *   whenever AMAP_ANDROID_KEY is configured in local.properties.
- * - Falls back to an interactive, pan/pinch-zoomable stylized Guangzhou map canvas when no key is set
- *   so users can immediately test Liquid Glass optical refraction and all multi-origin features.
+ * Commercial-grade Dual Map Canvas:
+ * - Real AMap TextureMapView (with Daylight/Night mode, 3D buildings, custom retina glass pins)
+ *   automatically activates once AMAP_ANDROID_KEY is set in local.properties.
+ * - Stylized Cartographic Guangzhou Vector Canvas (Daylight & Luminous Midnight themes) with
+ *   Pearl River waterways, bridges, curved expressways, directional route arrows, and pill callouts.
  */
 @Composable
 fun TripMapCanvas(
@@ -64,9 +78,12 @@ fun TripMapCanvas(
     schedule: TripScheduleResult,
     selectedTravelerId: String?,
     selectedLegId: String?,
+    isDarkMap: Boolean,
     forceDemoCanvas: Boolean,
+    recenterNonce: Int,
     bottomSheetFraction: Float,
     onMapCameraMoved: () -> Unit,
+    onMarkerTapped: (travelerId: String?) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val useRealAmap = BuildConfig.AMAP_ANDROID_KEY.isNotBlank() && !forceDemoCanvas
@@ -78,18 +95,24 @@ fun TripMapCanvas(
             schedule = schedule,
             selectedTravelerId = selectedTravelerId,
             selectedLegId = selectedLegId,
+            isDarkMap = isDarkMap,
+            recenterNonce = recenterNonce,
             bottomSheetFraction = bottomSheetFraction,
             onMapCameraMoved = onMapCameraMoved,
+            onMarkerTapped = onMarkerTapped,
             modifier = modifier
         )
     } else {
-        InteractiveDemoMapCanvas(
+        CartographicDemoMapCanvas(
             trip = trip,
             legsById = legsById,
             schedule = schedule,
             selectedTravelerId = selectedTravelerId,
             selectedLegId = selectedLegId,
+            isDarkMap = isDarkMap,
+            recenterNonce = recenterNonce,
             onMapCameraMoved = onMapCameraMoved,
+            onMarkerTapped = onMarkerTapped,
             modifier = modifier
         )
     }
@@ -102,8 +125,11 @@ private fun RealAmapTextureLayer(
     schedule: TripScheduleResult,
     selectedTravelerId: String?,
     selectedLegId: String?,
+    isDarkMap: Boolean,
+    recenterNonce: Int,
     bottomSheetFraction: Float,
     onMapCameraMoved: () -> Unit,
+    onMarkerTapped: (travelerId: String?) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -115,20 +141,27 @@ private fun RealAmapTextureLayer(
         mapView.onCreate(null)
         val aMap = mapView.map
         aMapRef = aMap
+        aMap.showBuildings(true)
         aMap.uiSettings.apply {
             isZoomControlsEnabled = false
-            isScaleControlsEnabled = true
+            isScaleControlsEnabled = false
             isCompassEnabled = false
+            isTiltGesturesEnabled = true
+            isRotateGesturesEnabled = true
         }
         aMap.setOnCameraChangeListener(object : AMap.OnCameraChangeListener {
-            override fun onCameraChange(position: CameraPosition?) {
-                onMapCameraMoved()
-            }
-
-            override fun onCameraChangeFinish(position: CameraPosition?) {
-                onMapCameraMoved()
-            }
+            override fun onCameraChange(position: CameraPosition?) = onMapCameraMoved()
+            override fun onCameraChangeFinish(position: CameraPosition?) = onMapCameraMoved()
         })
+        aMap.setOnMarkerClickListener { marker ->
+            val tag = marker.`object` as? String
+            if (tag != null && tag.startsWith("trav:")) {
+                onMarkerTapped(tag.removePrefix("trav:"))
+            } else {
+                onMarkerTapped(null)
+            }
+            true
+        }
 
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
@@ -146,16 +179,21 @@ private fun RealAmapTextureLayer(
         }
     }
 
-    LaunchedEffect(trip, legsById, selectedTravelerId, selectedLegId, bottomSheetFraction, aMapRef) {
+    LaunchedEffect(isDarkMap, aMapRef) {
+        val aMap = aMapRef ?: return@LaunchedEffect
+        aMap.mapType = if (isDarkMap) AMap.MAP_TYPE_NIGHT else AMap.MAP_TYPE_NORMAL
+        onMapCameraMoved()
+    }
+
+    LaunchedEffect(trip, legsById, selectedTravelerId, selectedLegId, isDarkMap, recenterNonce, bottomSheetFraction, aMapRef) {
         val aMap = aMapRef ?: return@LaunchedEffect
         aMap.clear()
 
         val boundsBuilder = LatLngBounds.Builder()
         var pointCount = 0
-
         val hasFocus = selectedTravelerId != null || selectedLegId != null
 
-        // Draw approach legs (dashed per traveler color)
+        // Traveler approach routes (dashed colored polylines + retina custom avatar pins)
         trip.travelers.forEach { traveler ->
             val firstStop = trip.stops.firstOrNull()
             val legKey = firstStop?.let { trip.approachLegKey(traveler.id, it.id) }
@@ -174,7 +212,7 @@ private fun RealAmapTextureLayer(
                 aMap.addPolyline(
                     PolylineOptions()
                         .addAll(pts)
-                        .width(if (focused) 12f else 8f)
+                        .width(if (focused) 13f else 7f)
                         .color(argb)
                         .setDottedLine(true)
                         .setDottedLineType(PolylineOptions.DOTTEDLINE_TYPE_CIRCLE)
@@ -182,20 +220,29 @@ private fun RealAmapTextureLayer(
             }
 
             val originLatLng = LatLng(traveler.origin.point.lat, traveler.origin.point.lng)
-            aMap.addMarker(
+            val icon = MapMarkerBitmapFactory.createTravelerMarker(
+                context = context,
+                initial = traveler.name,
+                caption = "${traveler.name}·${traveler.origin.name}",
+                colorArgb = (0xFF shl 24) or (traveler.colorHex.toInt() and 0x00FFFFFF),
+                isFocused = focused,
+                isDark = isDarkMap
+            )
+            val marker = aMap.addMarker(
                 MarkerOptions()
                     .position(originLatLng)
-                    .title("${traveler.name} · 起点")
-                    .snippet(traveler.origin.name)
-                    .icon(BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_AZURE))
+                    .anchor(0.5f, 0.80f)
+                    .icon(icon)
             )
+            marker?.`object` = "trav:${traveler.id}"
+
             if (focused) {
                 boundsBuilder.include(originLatLng)
                 pointCount++
             }
         }
 
-        // Draw shared route legs (bold solid deep blue)
+        // Shared multi-waypoint routes (glowing solid cobalt/cyan ribbon)
         for (i in 0 until trip.stops.lastIndex) {
             val from = trip.stops[i]
             val to = trip.stops[i + 1]
@@ -203,7 +250,8 @@ private fun RealAmapTextureLayer(
             val leg = legsById[key]
             val focused = !hasFocus || selectedLegId == key
             val alpha = if (focused) 0xFF else 0x44
-            val primaryColor = (alpha shl 24) or 0x002563EB
+            val baseRgb = if (isDarkMap) 0x0038BDF8 else 0x002563EB
+            val primaryColor = (alpha shl 24) or baseRgb
 
             val pts = leg?.polyline?.map { LatLng(it.lat, it.lng) }
                 ?: listOf(LatLng(from.point.lat, from.point.lng), LatLng(to.point.lat, to.point.lng))
@@ -213,34 +261,36 @@ private fun RealAmapTextureLayer(
                     aMap.addPolyline(
                         PolylineOptions()
                             .addAll(pts)
-                            .width(22f)
-                            .color(AndroidColor.argb(210, 255, 255, 255))
+                            .width(24f)
+                            .color(if (isDarkMap) AndroidColor.argb(120, 56, 189, 248) else AndroidColor.argb(220, 255, 255, 255))
                     )
                 }
                 aMap.addPolyline(
                     PolylineOptions()
                         .addAll(pts)
-                        .width(if (focused) 14f else 9f)
+                        .width(if (focused) 14f else 8f)
                         .color(primaryColor)
                 )
             }
         }
 
-        // Draw numbered stop markers
+        // Custom glass pill stop markers
         schedule.stopSchedules.forEach { stopSched ->
             val latLng = LatLng(stopSched.stop.point.lat, stopSched.stop.point.lng)
-            val badge = if (stopSched.index == 0) "会合点 #1" else "第 ${stopSched.index + 1} 站"
+            val eta = ScheduleCalculator.formatMinuteOfDay(stopSched.arriveMinute)
+            val icon = MapMarkerBitmapFactory.createStopMarker(
+                context = context,
+                orderNumber = stopSched.index + 1,
+                name = stopSched.stop.name,
+                etaText = eta,
+                isMeetPoint = stopSched.index == 0,
+                isDark = isDarkMap
+            )
             aMap.addMarker(
                 MarkerOptions()
                     .position(latLng)
-                    .title("$badge · ${stopSched.stop.name}")
-                    .snippet("${ScheduleCalculator.formatMinuteOfDay(stopSched.arriveMinute)} ~ ${ScheduleCalculator.formatMinuteOfDay(stopSched.leaveMinute)}")
-                    .icon(
-                        BitmapDescriptorFactory.defaultMarker(
-                            if (stopSched.index == 0) BitmapDescriptorFactory.HUE_ROSE
-                            else BitmapDescriptorFactory.HUE_BLUE
-                        )
-                    )
+                    .anchor(0.5f, 0.94f)
+                    .icon(icon)
             )
             boundsBuilder.include(latLng)
             pointCount++
@@ -252,10 +302,10 @@ private fun RealAmapTextureLayer(
                 aMap.animateCamera(
                     CameraUpdateFactory.newLatLngBoundsRect(
                         boundsBuilder.build(),
-                        110,
-                        110,
+                        105,
+                        105,
                         240,
-                        bottomPadding + 80
+                        bottomPadding + 70
                     )
                 )
             }
@@ -269,22 +319,42 @@ private fun RealAmapTextureLayer(
     )
 }
 
-/**
- * Rich, stylized interactive map canvas for immediate Liquid Glass testing before entering an AMap Key.
- * Renders real projected Guangzhou geography (Pearl River, parks, avenues) + all multi-origin routes & markers.
- */
 @Composable
-private fun InteractiveDemoMapCanvas(
+private fun CartographicDemoMapCanvas(
     trip: Trip,
     legsById: Map<String, ComputedLeg>,
     schedule: TripScheduleResult,
     selectedTravelerId: String?,
     selectedLegId: String?,
+    isDarkMap: Boolean,
+    recenterNonce: Int,
     onMapCameraMoved: () -> Unit,
+    onMarkerTapped: (travelerId: String?) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val density = LocalDensity.current.density
     var zoom by remember { mutableFloatStateOf(1.0f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
+
+    LaunchedEffect(recenterNonce) {
+        if (recenterNonce > 0) {
+            zoom = 1.0f
+            panOffset = Offset.Zero
+            onMapCameraMoved()
+        }
+    }
+
+    // Subtle animated route dash flow
+    val infiniteTransition = rememberInfiniteTransition(label = "routeFlow")
+    val dashPhase by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 72f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "dashPhase"
+    )
 
     val allPoints = remember(trip, legsById) {
         buildList {
@@ -295,7 +365,7 @@ private fun InteractiveDemoMapCanvas(
     }
 
     val centerPoint = remember(allPoints) {
-        if (allPoints.isEmpty()) LatLngPoint(23.118, 113.275)
+        if (allPoints.isEmpty()) LatLngPoint(23.116, 113.275)
         else LatLngPoint(
             lat = allPoints.map { it.lat }.average(),
             lng = allPoints.map { it.lng }.average()
@@ -303,41 +373,85 @@ private fun InteractiveDemoMapCanvas(
     }
 
     val baseSpan = remember(allPoints) {
-        if (allPoints.size < 2) 0.14
+        if (allPoints.size < 2) 0.135
         else {
-            val latSpan = (allPoints.maxOf { it.lat } - allPoints.minOf { it.lat }).coerceAtLeast(0.03)
-            val lngSpan = (allPoints.maxOf { it.lng } - allPoints.minOf { it.lng }).coerceAtLeast(0.03)
-            max(latSpan, lngSpan) * 1.38
+            val latSpan = (allPoints.maxOf { it.lat } - allPoints.minOf { it.lat }).coerceAtLeast(0.032)
+            val lngSpan = (allPoints.maxOf { it.lng } - allPoints.minOf { it.lng }).coerceAtLeast(0.032)
+            max(latSpan, lngSpan) * 1.44
         }
     }
 
-    val textPaint = remember {
-        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            textAlign = android.graphics.Paint.Align.CENTER
-            isFakeBoldText = true
+    var lastCanvasSize by remember { mutableStateOf(Offset(1080f, 2200f)) }
+
+    val mapBgBrush = remember(isDarkMap) {
+        if (isDarkMap) {
+            Brush.radialGradient(
+                colors = listOf(Color(0xFF132238), Color(0xFF0B1322), Color(0xFF070C17))
+            )
+        } else {
+            Brush.linearGradient(
+                colors = listOf(Color(0xFFF2F5F8), Color(0xFFEBEFF4), Color(0xFFE7EFEA))
+            )
         }
     }
+
+    val labelPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+    }
+    val districtPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            letterSpacing = 0.14f
+        }
+    }
+    val pillPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
+    val pillBorderPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE } }
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(Color(0xFFEAF2F8), Color(0xFFF3F7FA), Color(0xFFE7F1EC))
-                )
-            )
+            .background(mapBgBrush)
             .pointerInput(Unit) {
                 detectTransformGestures { _, pan, gestureZoom, _ ->
-                    zoom = (zoom * gestureZoom).coerceIn(0.65f, 4.2f)
+                    zoom = (zoom * gestureZoom).coerceIn(0.65f, 4.5f)
                     panOffset += pan
                     onMapCameraMoved()
                 }
             }
+            .pointerInput(trip, zoom, panOffset, lastCanvasSize) {
+                detectTapGestures { tapOffset ->
+                    val cosLat = cos(Math.toRadians(centerPoint.lat))
+                    val pixelsPerDeg = (minOf(lastCanvasSize.x, lastCanvasSize.y) / baseSpan.toFloat()) * zoom
+                    val originScreen = Offset(lastCanvasSize.x * 0.5f, lastCanvasSize.y * 0.34f) + panOffset
+                    fun project(pt: LatLngPoint): Offset {
+                        val dx = ((pt.lng - centerPoint.lng) * cosLat * pixelsPerDeg).toFloat()
+                        val dy = (-(pt.lat - centerPoint.lat) * pixelsPerDeg).toFloat()
+                        return Offset(originScreen.x + dx, originScreen.y + dy)
+                    }
+                    val hit = trip.travelers.minByOrNull { t ->
+                        val p = project(t.origin.point)
+                        hypot((p.x - tapOffset.x).toDouble(), (p.y - tapOffset.y).toDouble())
+                    }
+                    val dist = hit?.let {
+                        val p = project(it.origin.point)
+                        hypot((p.x - tapOffset.x).toDouble(), (p.y - tapOffset.y).toDouble())
+                    } ?: Double.MAX_VALUE
+                    if (hit != null && dist < 44f * density) {
+                        onMarkerTapped(hit.id)
+                    } else {
+                        onMarkerTapped(null)
+                    }
+                }
+            }
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
+            lastCanvasSize = Offset(size.width, size.height)
             val cosLat = cos(Math.toRadians(centerPoint.lat))
             val pixelsPerDeg = (minOf(size.width, size.height) / baseSpan.toFloat()) * zoom
-            val originScreen = Offset(size.width * 0.5f, size.height * 0.36f) + panOffset
+            val originScreen = Offset(size.width * 0.5f, size.height * 0.34f) + panOffset
 
             fun project(pt: LatLngPoint): Offset {
                 val dx = ((pt.lng - centerPoint.lng) * cosLat * pixelsPerDeg).toFloat()
@@ -345,66 +459,119 @@ private fun InteractiveDemoMapCanvas(
                 return Offset(originScreen.x + dx, originScreen.y + dy)
             }
 
-            // 1. Stylized Guangzhou Parks & Green Belts (vibrant colors make Liquid Glass refraction pop!)
-            drawDemoPark(project(LatLngPoint(23.1404, 113.2647)), 68f * zoom, Color(0xFFA7E3BE))
-            drawDemoPark(project(LatLngPoint(23.1220, 113.3240)), 52f * zoom, Color(0xFFB5E8C8))
-            drawDemoPark(project(LatLngPoint(23.0950, 113.2980)), 78f * zoom, Color(0xFF9EDFB8))
-            drawDemoPark(project(LatLngPoint(23.1330, 113.2300)), 54f * zoom, Color(0xFFBDEBD0))
+            // 1. Layered Cartographic Parklands (Yuexiu Hill, Baiyun Foothills, Zhujiang Green Axis, Haizhu Wetland)
+            val parkOuter = if (isDarkMap) Color(0xFF103730) else Color(0xFFCCEAD6)
+            val parkInner = if (isDarkMap) Color(0xFF144B3F) else Color(0xFFB3E2C4)
+            drawLayeredPark(project(LatLngPoint(23.1404, 113.2647)), 54f * zoom * density * 0.45f, parkOuter, parkInner)
+            drawLayeredPark(project(LatLngPoint(23.1240, 113.2310)), 34f * zoom * density * 0.45f, parkOuter, parkInner)
+            drawLayeredPark(project(LatLngPoint(23.1190, 113.3242)), 38f * zoom * density * 0.45f, parkOuter, parkInner)
+            drawLayeredPark(project(LatLngPoint(23.0810, 113.3080)), 62f * zoom * density * 0.45f, parkOuter, parkInner)
+            drawLayeredPark(project(LatLngPoint(23.1680, 113.2980)), 76f * zoom * density * 0.45f, parkOuter, parkInner)
 
-            // 2. Flowing Pearl River (珠江) waterway
-            val riverPts = listOf(
-                LatLngPoint(23.135, 113.195),
-                LatLngPoint(23.112, 113.235),
-                LatLngPoint(23.106, 113.246),
-                LatLngPoint(23.112, 113.268),
-                LatLngPoint(23.110, 113.296),
-                LatLngPoint(23.111, 113.326),
-                LatLngPoint(23.108, 113.368)
+            // 2. Pearl River (珠江前航道 + 后航道 + 白鹅潭)
+            val riverMain = listOf(
+                LatLngPoint(23.148, 113.214),
+                LatLngPoint(23.124, 113.229),
+                LatLngPoint(23.106, 113.237),
+                LatLngPoint(23.107, 113.252),
+                LatLngPoint(23.113, 113.272),
+                LatLngPoint(23.111, 113.298),
+                LatLngPoint(23.112, 113.324),
+                LatLngPoint(23.109, 113.356),
+                LatLngPoint(23.102, 113.395)
             ).map(::project)
-            val riverPath = Path().apply {
-                moveTo(riverPts.first().x, riverPts.first().y)
-                for (i in 1 until riverPts.size) {
-                    val prev = riverPts[i - 1]
-                    val curr = riverPts[i]
-                    quadraticBezierTo(prev.x, prev.y, (prev.x + curr.x) * 0.5f, (prev.y + curr.y) * 0.5f)
-                }
-                lineTo(riverPts.last().x, riverPts.last().y)
+            val riverSouth = listOf(
+                LatLngPoint(23.106, 113.237),
+                LatLngPoint(23.089, 113.249),
+                LatLngPoint(23.073, 113.268),
+                LatLngPoint(23.066, 113.306),
+                LatLngPoint(23.079, 113.354)
+            ).map(::project)
+
+            val riverOuter = if (isDarkMap) Color(0xFF0E3A5D) else Color(0xFF93D5FA)
+            val riverCore = if (isDarkMap) Color(0xFF155E8A) else Color(0xFFBBE6FE)
+            drawOrganicRibbon(riverMain, 24f * zoom * density * 0.45f, riverOuter)
+            drawOrganicRibbon(riverMain, 13f * zoom * density * 0.45f, riverCore)
+            drawOrganicRibbon(riverSouth, 19f * zoom * density * 0.45f, riverOuter)
+            drawOrganicRibbon(riverSouth, 10f * zoom * density * 0.45f, riverCore)
+
+            // Ersha Island (二沙岛) nestled inside Pearl River
+            drawLayeredPark(project(LatLngPoint(23.1088, 113.3060)), 14f * zoom * density * 0.45f, parkInner, parkOuter)
+
+            // 3. Curved Guangzhou Arterial Highways & Inner Ring Expressway
+            val majorRoad = if (isDarkMap) Color(0xFF283B55) else Color(0xFFFFFFFF)
+            val highwayWarm = if (isDarkMap) Color(0xFF3E4C66) else Color(0xFFFCE6B8)
+            val minorRoad = if (isDarkMap) Color(0xFF1B2B41) else Color(0xFFDDE4EE)
+
+            // Subtle urban block network
+            for (g in -5..5) {
+                val latL = centerPoint.lat + g * 0.014
+                drawLine(minorRoad, project(LatLngPoint(latL, centerPoint.lng - 0.18)), project(LatLngPoint(latL, centerPoint.lng + 0.18)), strokeWidth = 1.6f * zoom * density * 0.45f)
+                val lngL = centerPoint.lng + g * 0.016
+                drawLine(minorRoad, project(LatLngPoint(centerPoint.lat - 0.18, lngL)), project(LatLngPoint(centerPoint.lat + 0.18, lngL)), strokeWidth = 1.6f * zoom * density * 0.45f)
             }
-            drawPath(
-                path = riverPath,
-                color = Color(0xFF7DD3FC).copy(alpha = 0.72f),
-                style = Stroke(width = 34f * zoom, cap = StrokeCap.Round, join = StrokeJoin.Round)
-            )
-            drawPath(
-                path = riverPath,
-                color = Color(0xFF38BDF8).copy(alpha = 0.42f),
-                style = Stroke(width = 16f * zoom, cap = StrokeCap.Round, join = StrokeJoin.Round)
-            )
 
-            // 3. Urban arterial avenues grid
-            val roadColor = Color.White.copy(alpha = 0.86f)
-            val minorRoadColor = Color(0xFFCBD5E1).copy(alpha = 0.48f)
-            for (g in -6..6) {
-                val latLine = centerPoint.lat + g * 0.018
-                val p1 = project(LatLngPoint(latLine, centerPoint.lng - 0.25))
-                val p2 = project(LatLngPoint(latLine, centerPoint.lng + 0.25))
-                drawLine(if (g % 2 == 0) roadColor else minorRoadColor, p1, p2, strokeWidth = if (g % 2 == 0) 6f * zoom else 2.2f * zoom)
+            // Inner Ring Road loop (内环路)
+            val innerRing = listOf(
+                LatLngPoint(23.140, 113.246),
+                LatLngPoint(23.142, 113.285),
+                LatLngPoint(23.132, 113.314),
+                LatLngPoint(23.104, 113.312),
+                LatLngPoint(23.095, 113.275),
+                LatLngPoint(23.104, 113.244),
+                LatLngPoint(23.128, 113.238),
+                LatLngPoint(23.140, 113.246)
+            ).map(::project)
+            drawOrganicRibbon(innerRing, 6.5f * zoom * density * 0.45f, highwayWarm)
 
-                val lngLine = centerPoint.lng + g * 0.020
-                val v1 = project(LatLngPoint(centerPoint.lat - 0.25, lngLine))
-                val v2 = project(LatLngPoint(centerPoint.lat + 0.25, lngLine))
-                drawLine(if (g % 2 == 0) roadColor else minorRoadColor, v1, v2, strokeWidth = if (g % 2 == 0) 6f * zoom else 2.2f * zoom)
+            // Zhongshan Ave & Guangzhou Ave & Liede Bridge axes
+            val zhongshanAve = listOf(
+                LatLngPoint(23.125, 113.218),
+                LatLngPoint(23.126, 113.268),
+                LatLngPoint(23.131, 113.325),
+                LatLngPoint(23.133, 113.375)
+            ).map(::project)
+            val gzAve = listOf(
+                LatLngPoint(23.172, 113.316),
+                LatLngPoint(23.132, 113.315),
+                LatLngPoint(23.096, 113.314),
+                LatLngPoint(23.055, 113.316)
+            ).map(::project)
+            val liedeAxis = listOf(
+                LatLngPoint(23.155, 113.326),
+                LatLngPoint(23.120, 113.326),
+                LatLngPoint(23.092, 113.325)
+            ).map(::project)
+            drawOrganicRibbon(zhongshanAve, 5.2f * zoom * density * 0.45f, majorRoad)
+            drawOrganicRibbon(gzAve, 5.2f * zoom * density * 0.45f, majorRoad)
+            drawOrganicRibbon(liedeAxis, 4.4f * zoom * density * 0.45f, majorRoad)
+
+            // District Watermark Labels
+            drawContext.canvas.nativeCanvas.apply {
+                districtPaint.color = if (isDarkMap) AndroidColor.argb(85, 148, 163, 184) else AndroidColor.argb(95, 71, 85, 105)
+                districtPaint.textSize = 11f * density
+                val districts = listOf(
+                    "荔湾西关" to LatLngPoint(23.120, 113.235),
+                    "越秀" to LatLngPoint(23.133, 113.274),
+                    "珠江新城" to LatLngPoint(23.124, 113.326),
+                    "海珠" to LatLngPoint(23.094, 113.288)
+                )
+                districts.forEach { (name, coord) ->
+                    val pt = project(coord)
+                    drawText(name, pt.x, pt.y, districtPaint)
+                }
             }
 
             val hasFocus = selectedTravelerId != null || selectedLegId != null
 
-            // 4. Traveler approach routes (dashed colored polylines)
+            // 4. Traveler Approach Routes (animated dashed luminous ribbons)
             val firstStop = trip.stops.firstOrNull()
             trip.travelers.forEach { traveler ->
                 val legKey = firstStop?.let { trip.approachLegKey(traveler.id, it.id) }
                 val leg = legKey?.let { legsById[it] }
                 val focused = !hasFocus || selectedTravelerId == traveler.id || selectedLegId == legKey
-                val routeColor = Color(traveler.colorHex).copy(alpha = if (focused) 0.94f else 0.24f)
+                val baseColor = Color(traveler.colorHex)
+                val routeColor = baseColor.copy(alpha = if (focused) 0.95f else 0.22f)
 
                 val pts = leg?.polyline?.map(::project)
                     ?: listOfNotNull(project(traveler.origin.point), firstStop?.let { project(it.point) })
@@ -414,28 +581,28 @@ private fun InteractiveDemoMapCanvas(
                         moveTo(pts.first().x, pts.first().y)
                         pts.drop(1).forEach { lineTo(it.x, it.y) }
                     }
-                    // Soft glow halo underneath focused route
                     if (focused) {
                         drawPath(
                             path = path,
-                            color = Color(traveler.colorHex).copy(alpha = 0.22f),
-                            style = Stroke(width = 16f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                            color = baseColor.copy(alpha = if (isDarkMap) 0.34f else 0.20f),
+                            style = Stroke(width = 16f * density * 0.45f, cap = StrokeCap.Round, join = StrokeJoin.Round)
                         )
                     }
                     drawPath(
                         path = path,
                         color = routeColor,
                         style = Stroke(
-                            width = if (focused) 8f else 5f,
+                            width = (if (focused) 8.5f else 4.5f) * density * 0.45f,
                             cap = StrokeCap.Round,
                             join = StrokeJoin.Round,
-                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(22f, 14f), 0f)
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(22f, 14f), -dashPhase)
                         )
                     )
                 }
             }
 
-            // 5. Shared multi-waypoint route (bold solid outlined path)
+            // 5. Shared Multi-Waypoint Route (glowing solid ribbon + directional chevrons)
+            val sharedCoreColor = if (isDarkMap) Color(0xFF38BDF8) else Color(0xFF2563EB)
             for (i in 0 until trip.stops.lastIndex) {
                 val from = trip.stops[i]
                 val to = trip.stops[i + 1]
@@ -451,70 +618,180 @@ private fun InteractiveDemoMapCanvas(
                     }
                     drawPath(
                         path = path,
-                        color = Color.White.copy(alpha = if (focused) 0.92f else 0.30f),
-                        style = Stroke(width = if (focused) 17f else 10f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        color = if (isDarkMap) sharedCoreColor.copy(alpha = if (focused) 0.34f else 0.10f)
+                        else Color.White.copy(alpha = if (focused) 0.94f else 0.25f),
+                        style = Stroke(width = (if (focused) 20f else 11f) * density * 0.45f, cap = StrokeCap.Round, join = StrokeJoin.Round)
                     )
                     drawPath(
                         path = path,
-                        color = Color(0xFF2563EB).copy(alpha = if (focused) 0.96f else 0.26f),
-                        style = Stroke(width = if (focused) 10f else 6f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        color = sharedCoreColor.copy(alpha = if (focused) 0.98f else 0.24f),
+                        style = Stroke(width = (if (focused) 11f else 6f) * density * 0.45f, cap = StrokeCap.Round, join = StrokeJoin.Round)
                     )
+
+                    // Midpoint directional arrow chevron
+                    if (focused && pts.size >= 3) {
+                        val midIdx = pts.size / 2
+                        val pA = pts[midIdx - 1]
+                        val pB = pts[midIdx]
+                        drawRouteChevron(pA, pB, Color.White.copy(alpha = 0.92f), 5.2f * density * 0.45f)
+                    }
                 }
             }
 
-            // 6. Traveler Origin Pins
+            // 6. Traveler Origin Orbs + Sleek Rounded Pill Callouts
             trip.travelers.forEach { traveler ->
                 val focused = !hasFocus || selectedTravelerId == traveler.id
                 val pos = project(traveler.origin.point)
-                val c = Color(traveler.colorHex).copy(alpha = if (focused) 1f else 0.35f)
-                drawCircle(color = c.copy(alpha = if (focused) 0.24f else 0.08f), radius = 32f, center = pos)
-                drawCircle(color = Color.White, radius = 21f, center = pos)
-                drawCircle(color = c, radius = 16.5f, center = pos)
+                val c = Color(traveler.colorHex).copy(alpha = if (focused) 1f else 0.32f)
+                val orbR = 13f * density
+
+                drawCircle(color = c.copy(alpha = if (focused) 0.26f else 0.08f), radius = orbR + 6f * density, center = pos)
+                drawCircle(color = Color.White.copy(alpha = if (focused) 0.98f else 0.45f), radius = orbR, center = pos)
+                drawCircle(color = c, radius = orbR - 2.4f * density, center = pos)
 
                 drawContext.canvas.nativeCanvas.apply {
-                    textPaint.color = AndroidColor.WHITE
-                    textPaint.textSize = 24f
-                    drawText(traveler.name.take(1), pos.x, pos.y + 8f, textPaint)
+                    labelPaint.textAlign = Paint.Align.CENTER
+                    labelPaint.textSize = 11.5f * density
+                    labelPaint.color = AndroidColor.WHITE
+                    val iy = pos.y - (labelPaint.descent() + labelPaint.ascent()) / 2f
+                    drawText(traveler.name.take(1), pos.x, iy, labelPaint)
 
-                    textPaint.color = AndroidColor.argb(if (focused) 235 else 100, 15, 23, 42)
-                    textPaint.textSize = 26f
-                    drawText("${traveler.name}·${traveler.origin.name.take(6)}", pos.x, pos.y - 28f, textPaint)
+                    // Sleek pill tag above orb
+                    val tag = "${traveler.name}·${traveler.origin.name.take(6)}"
+                    labelPaint.textSize = 10.5f * density
+                    labelPaint.textAlign = Paint.Align.LEFT
+                    val tw = labelPaint.measureText(tag)
+                    val ph = 20f * density
+                    val pw = tw + 14f * density
+                    val rect = RectF(pos.x - pw / 2f, pos.y - orbR - 6f * density - ph, pos.x + pw / 2f, pos.y - orbR - 6f * density)
+
+                    pillPaint.color = if (isDarkMap) AndroidColor.argb(if (focused) 225 else 90, 15, 23, 42)
+                    else AndroidColor.argb(if (focused) 238 else 100, 255, 255, 255)
+                    drawRoundRect(rect, ph / 2f, ph / 2f, pillPaint)
+
+                    pillBorderPaint.strokeWidth = 0.9f * density
+                    pillBorderPaint.color = if (isDarkMap) AndroidColor.argb(if (focused) 90 else 30, 255, 255, 255)
+                    else AndroidColor.argb(if (focused) 36 else 16, 15, 23, 42)
+                    drawRoundRect(rect, ph / 2f, ph / 2f, pillBorderPaint)
+
+                    labelPaint.color = if (isDarkMap) AndroidColor.argb(if (focused) 245 else 110, 248, 250, 252)
+                    else AndroidColor.argb(if (focused) 238 else 110, 15, 23, 42)
+                    val ty = rect.centerY() - (labelPaint.descent() + labelPaint.ascent()) / 2f
+                    drawText(tag, rect.left + 7f * density, ty, labelPaint)
                 }
             }
 
-            // 7. Numbered Stop Pins with ETA
+            // 7. Numbered Stop Pill Callouts (Apple Maps-inspired compact pill badges)
             schedule.stopSchedules.forEach { stopSched ->
                 val pos = project(stopSched.stop.point)
                 val isMeet = stopSched.index == 0
-                val pinColor = if (isMeet) Color(0xFFE11D48) else Color(0xFF1D4ED8)
-                drawCircle(color = pinColor.copy(alpha = 0.20f), radius = if (isMeet) 38f else 30f, center = pos)
-                drawCircle(color = Color.White, radius = if (isMeet) 24f else 20f, center = pos)
-                drawCircle(color = pinColor, radius = if (isMeet) 19f else 16f, center = pos)
+                val pinColor = if (isMeet) Color(0xFFE11D48) else sharedCoreColor
+
+                // Anchor dot right on the stop coordinate
+                drawCircle(color = pinColor.copy(alpha = 0.25f), radius = 11f * density, center = pos)
+                drawCircle(color = Color.White, radius = 6.2f * density, center = pos)
+                drawCircle(color = pinColor, radius = 4.2f * density, center = pos)
 
                 drawContext.canvas.nativeCanvas.apply {
-                    textPaint.color = AndroidColor.WHITE
-                    textPaint.textSize = 26f
-                    drawText("${stopSched.index + 1}", pos.x, pos.y + 9f, textPaint)
-
                     val eta = ScheduleCalculator.formatMinuteOfDay(stopSched.arriveMinute)
-                    textPaint.color = AndroidColor.rgb(15, 23, 42)
-                    textPaint.textSize = 27f
-                    val tag = if (isMeet) "★${stopSched.stop.name} $eta" else "${stopSched.stop.name} $eta"
-                    drawText(tag, pos.x, pos.y + 48f, textPaint)
+                    val title = stopSched.stop.name.take(7)
+                    labelPaint.textSize = 11f * density
+                    labelPaint.textAlign = Paint.Align.LEFT
+                    val titleW = labelPaint.measureText(title)
+                    labelPaint.textSize = 10f * density
+                    val etaW = labelPaint.measureText(eta)
+
+                    val badgeD = 20f * density
+                    val ph = 26f * density
+                    val pw = badgeD + 6f * density + titleW + 6f * density + etaW + 10f * density
+                    val rect = RectF(pos.x - pw / 2f, pos.y + 8f * density, pos.x + pw / 2f, pos.y + 8f * density + ph)
+
+                    pillPaint.color = if (isDarkMap) AndroidColor.argb(235, 15, 23, 42) else AndroidColor.argb(245, 255, 255, 255)
+                    drawRoundRect(rect, ph / 2f, ph / 2f, pillPaint)
+
+                    pillBorderPaint.strokeWidth = 1f * density
+                    pillBorderPaint.color = if (isMeet) AndroidColor.argb(120, 225, 29, 72)
+                    else if (isDarkMap) AndroidColor.argb(85, 255, 255, 255) else AndroidColor.argb(36, 15, 23, 42)
+                    drawRoundRect(rect, ph / 2f, ph / 2f, pillBorderPaint)
+
+                    // Number / Star badge circle inside pill
+                    val badgeCx = rect.left + 3f * density + badgeD / 2f
+                    val badgeCy = rect.centerY()
+                    pillPaint.color = if (isMeet) AndroidColor.rgb(225, 29, 72)
+                    else if (isDarkMap) AndroidColor.rgb(56, 189, 248) else AndroidColor.rgb(37, 99, 235)
+                    drawCircle(badgeCx, badgeCy, badgeD / 2f, pillPaint)
+
+                    labelPaint.color = AndroidColor.WHITE
+                    labelPaint.textAlign = Paint.Align.CENTER
+                    labelPaint.textSize = 10.5f * density
+                    val ny = badgeCy - (labelPaint.descent() + labelPaint.ascent()) / 2f
+                    drawText(if (isMeet) "★" else "${stopSched.index + 1}", badgeCx, ny, labelPaint)
+
+                    // Venue name + ETA
+                    labelPaint.textAlign = Paint.Align.LEFT
+                    labelPaint.textSize = 11f * density
+                    labelPaint.color = if (isDarkMap) AndroidColor.rgb(248, 250, 252) else AndroidColor.rgb(15, 23, 42)
+                    val tx = badgeCx + badgeD / 2f + 5f * density
+                    val ty = rect.centerY() - (labelPaint.descent() + labelPaint.ascent()) / 2f
+                    drawText(title, tx, ty, labelPaint)
+
+                    labelPaint.textSize = 10f * density
+                    labelPaint.color = if (isMeet) AndroidColor.rgb(225, 29, 72)
+                    else if (isDarkMap) AndroidColor.rgb(56, 189, 248) else AndroidColor.rgb(37, 99, 235)
+                    val ey = rect.centerY() - (labelPaint.descent() + labelPaint.ascent()) / 2f
+                    drawText(eta, tx + titleW + 5f * density, ey, labelPaint)
                 }
             }
         }
     }
 }
 
-private fun DrawScope.drawDemoPark(center: Offset, radius: Float, color: Color) {
+private fun DrawScope.drawLayeredPark(center: Offset, radius: Float, outer: Color, inner: Color) {
     drawCircle(
         brush = Brush.radialGradient(
-            colors = listOf(color.copy(alpha = 0.85f), color.copy(alpha = 0.15f)),
+            colors = listOf(outer.copy(alpha = 0.82f), outer.copy(alpha = 0.0f)),
             center = center,
             radius = radius
         ),
         radius = radius,
         center = center
     )
+    drawCircle(
+        color = inner.copy(alpha = 0.42f),
+        radius = radius * 0.56f,
+        center = center + Offset(radius * 0.08f, -radius * 0.06f)
+    )
+}
+
+private fun DrawScope.drawOrganicRibbon(points: List<Offset>, width: Float, color: Color) {
+    if (points.size < 2) return
+    val path = Path().apply {
+        moveTo(points.first().x, points.first().y)
+        for (i in 1 until points.size) {
+            val prev = points[i - 1]
+            val curr = points[i]
+            quadraticTo(prev.x, prev.y, (prev.x + curr.x) * 0.5f, (prev.y + curr.y) * 0.5f)
+        }
+        lineTo(points.last().x, points.last().y)
+    }
+    drawPath(
+        path = path,
+        color = color,
+        style = Stroke(width = width, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    )
+}
+
+private fun DrawScope.drawRouteChevron(from: Offset, to: Offset, color: Color, armLen: Float) {
+    val angle = atan2((to.y - from.y).toDouble(), (to.x - from.x).toDouble())
+    val tip = Offset((from.x + to.x) * 0.5f, (from.y + to.y) * 0.5f)
+    val leftAngle = angle + Math.toRadians(145.0)
+    val rightAngle = angle - Math.toRadians(145.0)
+    val leftPt = Offset(tip.x + (cos(leftAngle) * armLen).toFloat(), tip.y + (sin(leftAngle) * armLen).toFloat())
+    val rightPt = Offset(tip.x + (cos(rightAngle) * armLen).toFloat(), tip.y + (sin(rightAngle) * armLen).toFloat())
+    val path = Path().apply {
+        moveTo(leftPt.x, leftPt.y)
+        lineTo(tip.x, tip.y)
+        lineTo(rightPt.x, rightPt.y)
+    }
+    drawPath(path = path, color = color, style = Stroke(width = armLen * 0.42f, cap = StrokeCap.Round, join = StrokeJoin.Round))
 }

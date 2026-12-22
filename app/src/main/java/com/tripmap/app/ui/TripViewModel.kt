@@ -40,6 +40,7 @@ data class TripUiState(
     val isRouting: Boolean = false,
     val customWebServiceKey: String = "",
     val effectiveWebServiceKey: String = "",
+    val isDarkMap: Boolean = false,
     val forceDemoMap: Boolean = false,
     val poiResults: List<PoiPlace> = GuangzhouDemoData.guangzhouPoiPresets,
     val isSearchingPoi: Boolean = false,
@@ -340,6 +341,20 @@ class TripViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleDemoMapOverride() {
         _uiState.update { it.copy(forceDemoMap = !it.forceDemoMap) }
+    }
+
+    fun toggleDarkMap() {
+        _uiState.update { it.copy(isDarkMap = !it.isDarkMap) }
+    }
+
+    fun setStopStayMinutes(stopId: String, stayMinutes: Int) {
+        updateActiveTrip { trip ->
+            trip.copy(
+                stops = trip.stops.map { s ->
+                    if (s.id == stopId) s.copy(stayMinutes = stayMinutes.coerceIn(15, 480)) else s
+                }
+            )
+        }
     }
 
     fun refreshAllRoutes() {
