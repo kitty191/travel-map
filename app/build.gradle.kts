@@ -25,8 +25,8 @@ android {
         applicationId = "com.tripmap.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0-polished"
+        versionCode = 3
+        versionName = "0.2.1-amap"
 
         manifestPlaceholders["AMAP_ANDROID_KEY"] = amapAndroidKey
         buildConfigField("String", "AMAP_ANDROID_KEY", "\"$amapAndroidKey\"")

@@ -239,7 +239,7 @@ class AmapWebServiceClient(
 
         for (i in 0 until stepsArray.length()) {
             val s = stepsArray.optJSONObject(i) ?: continue
-            val polyStr = s.optString("polyline")
+            val polyStr = extractPolylineString(s)
             points.addAll(parsePolyline(polyStr))
             steps.add(
                 RouteStep(
@@ -314,10 +314,10 @@ class AmapWebServiceClient(
                     val wSteps = walk.optJSONArray("steps") ?: JSONArray()
                     for (k in 0 until wSteps.length()) {
                         val ws = wSteps.optJSONObject(k) ?: continue
-                        poly.addAll(parsePolyline(ws.optString("polyline")))
+                        poly.addAll(parsePolyline(extractPolylineString(ws)))
                     }
                     if (wDist > 20) {
-                        steps.add(RouteStep("步行约 ${wDist} 米", "步行", wDist, wDist / 1))
+                        steps.add(RouteStep("步行约 ${wDist} 米", "步行", wDist, wDist))
                     }
                 }
                 seg.optJSONObject("bus")?.optJSONArray("buslines")?.optJSONObject(0)?.let { bus ->
@@ -327,7 +327,7 @@ class AmapWebServiceClient(
                     val viaNum = bus.optString("via_num").toIntOrNull()?.plus(1) ?: 1
                     val bDist = bus.optString("distance").toDoubleOrNull()?.roundToInt() ?: 0
                     val bDur = bus.optJSONObject("cost")?.optString("duration")?.toDoubleOrNull()?.roundToInt() ?: 0
-                    bus.optJSONObject("polyline")?.optString("polyline")?.let { poly.addAll(parsePolyline(it)) }
+                    poly.addAll(parsePolyline(extractPolylineString(bus)))
                     if (lineName.isNotEmpty()) lineNames.add(lineName)
                     steps.add(
                         RouteStep(
@@ -528,6 +528,15 @@ class AmapWebServiceClient(
         val tLat = "%.4f".format(to.lat)
         val tLng = "%.4f".format(to.lng)
         return "${if (isLive) "live" else "sim"}:$fLat,$fLng->$tLat,$tLng:${mode.name}"
+    }
+
+    private fun extractPolylineString(obj: JSONObject): String {
+        val raw = obj.opt("polyline") ?: return ""
+        return when (raw) {
+            is String -> raw
+            is JSONObject -> raw.optString("polyline", "")
+            else -> ""
+        }
     }
 
     private fun parsePolyline(polyStr: String): List<LatLngPoint> {
