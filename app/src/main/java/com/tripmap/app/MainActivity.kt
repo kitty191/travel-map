@@ -21,7 +21,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            val vm: TripViewModel = viewModel()
+            val vm: TripViewModel = viewModel(factory = TripViewModel.Factory)
             val state by vm.uiState.collectAsState()
             val view = LocalView.current
 

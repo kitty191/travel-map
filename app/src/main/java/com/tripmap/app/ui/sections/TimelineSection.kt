@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -150,6 +152,7 @@ fun TimelineStopRow(
     onToggleExpand: () -> Unit,
     onSetStayMinutes: (Int) -> Unit,
     onAdjustStay: (Int) -> Unit,
+    onEdit: () -> Unit,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
     onDelete: () -> Unit
@@ -334,6 +337,14 @@ fun TimelineStopRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            ActionOutlinePill(
+                                icon = Icons.Rounded.Edit,
+                                label = "编辑/换地点",
+                                palette = palette,
+                                modifier = Modifier.weight(1.3f),
+                                tint = palette.accentBlue,
+                                onClick = onEdit
+                            )
                             if (!isFirst) {
                                 ActionOutlinePill(
                                     icon = TripIcons.ArrowUpward,

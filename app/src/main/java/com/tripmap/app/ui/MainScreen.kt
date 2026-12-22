@@ -51,6 +51,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,7 +71,6 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.tripmap.app.BuildConfig
 import com.tripmap.app.engine.ScheduleCalculator
-import com.tripmap.app.model.Traveler
 import com.tripmap.app.model.TravelerColorPalette
 import com.tripmap.app.navigation.AmapNavigationLauncher
 import com.tripmap.app.ui.components.TripIcons
@@ -90,6 +90,7 @@ import com.tripmap.app.ui.sheets.LegDetailSheet
 import com.tripmap.app.ui.sheets.PoiPickerSheet
 import com.tripmap.app.ui.sheets.SettingsSheet
 import com.tripmap.app.ui.sheets.ShareTripSheet
+import com.tripmap.app.ui.sheets.StopEditorSheet
 import com.tripmap.app.ui.sheets.TravelerEditorSheet
 import com.tripmap.app.ui.sheets.TripSwitcherSheet
 import kotlinx.coroutines.delay
@@ -102,27 +103,38 @@ private enum class SheetDetent(val fraction: Float) {
 }
 
 @Composable
-fun MainScreen(viewModel: TripViewModel = viewModel()) {
+fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Factory)) {
     val state by viewModel.uiState.collectAsState()
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val palette = remember(state.isDarkMap) { glassPaletteFor(state.isDarkMap) }
     val backdropController = rememberBackdropController()
 
-    var recenterNonce by remember { mutableIntStateOf(0) }
-    var sheetDetent by remember { mutableStateOf(SheetDetent.HALF) }
+    var recenterNonce by rememberSaveable { mutableIntStateOf(0) }
+    var sheetDetent by rememberSaveable { mutableStateOf(SheetDetent.HALF) }
     var dragAccumulatorPx by remember { mutableFloatStateOf(0f) }
-    var expandedStopId by remember { mutableStateOf<String?>(null) }
+    var expandedStopId by rememberSaveable { mutableStateOf<String?>(null) }
 
-    var showAddStopSheet by remember { mutableStateOf(false) }
-    var editingTraveler by remember { mutableStateOf<Traveler?>(null) }
-    var showAddTravelerSheet by remember { mutableStateOf(false) }
-    var detailLegId by remember { mutableStateOf<String?>(null) }
-    var showShareSheet by remember { mutableStateOf(false) }
-    var showSettingsSheet by remember { mutableStateOf(false) }
-    var showTripSwitcherSheet by remember { mutableStateOf(false) }
+    var showAddStopSheet by rememberSaveable { mutableStateOf(false) }
+    var editingTravelerId by rememberSaveable { mutableStateOf<String?>(null) }
+    var editingStopId by rememberSaveable { mutableStateOf<String?>(null) }
+    var showAddTravelerSheet by rememberSaveable { mutableStateOf(false) }
+    var detailLegId by rememberSaveable { mutableStateOf<String?>(null) }
+    var showShareSheet by rememberSaveable { mutableStateOf(false) }
+    var showSettingsSheet by rememberSaveable { mutableStateOf(false) }
+    var showTripSwitcherSheet by rememberSaveable { mutableStateOf(false) }
+
+    val editingTraveler = editingTravelerId?.let { id ->
+        state.activeTrip.travelers.firstOrNull { it.id == id }
+    }
+    val editingStopIdx = editingStopId?.let { id ->
+        state.activeTrip.stops.indexOfFirst { it.id == id }.takeIf { it >= 0 }
+    }
+    val editingStop = editingStopIdx?.let { state.activeTrip.stops.getOrNull(it) }
 
     LaunchedEffect(
+        state.activeTrip,
+        state.schedule,
         state.legsById,
         state.selectedTravelerId,
         state.selectedLegId,
@@ -134,9 +146,25 @@ fun MainScreen(viewModel: TripViewModel = viewModel()) {
 
     LaunchedEffect(state.statusBanner) {
         if (state.statusBanner != null) {
-            delay(2600)
+            delay(3600)
             viewModel.clearStatusBanner()
         }
+    }
+
+    // Three-state routing status indicator:
+    // 1. LIVE (Green): at least one leg returned verified live AMap data
+    // 2. DEGRADED (Amber): live key configured, yet all computed legs degraded to offline or live error occurred
+    // 3. DEMO (Blue): no live key configured or manually switched to offline demo routing
+    val hasAnyLiveLeg = state.legsById.values.any { it.isLiveAmapData }
+    val isDegradedLive = !hasAnyLiveLeg && state.effectiveWebServiceKey.isNotBlank() && (
+        (state.legsById.isNotEmpty() && state.legsById.values.all { !it.isLiveAmapData }) ||
+            state.lastRoutingError != null
+        )
+    val (statusDotColor, statusModeText) = when {
+        hasAnyLiveLeg -> palette.accentEmerald to "高德实时"
+        isDegradedLive -> Color(0xFFF59E0B) to "高德异常·已降级"
+        state.effectiveWebServiceKey.isNotBlank() -> palette.accentEmerald to "高德实时"
+        else -> palette.accentBlue to "演示模式"
     }
 
     LiquidGlassBackdropHost(
@@ -198,12 +226,11 @@ fun MainScreen(viewModel: TripViewModel = viewModel()) {
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    val isLive = state.effectiveWebServiceKey.isNotBlank()
                                     Box(
                                         modifier = Modifier
                                             .size(10.dp)
                                             .clip(CircleShape)
-                                            .background(if (isLive) palette.accentEmerald else palette.accentBlue)
+                                            .background(statusDotColor)
                                     )
                                     Column {
                                         Text(
@@ -215,10 +242,11 @@ fun MainScreen(viewModel: TripViewModel = viewModel()) {
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = "${state.activeTrip.city} · ${state.activeTrip.travelers.size}人同行 · ${if (isLive) "高德实时" else "演示模式"}",
+                                            text = "${state.activeTrip.city} · ${state.activeTrip.travelers.size}人同行 · $statusModeText",
                                             fontSize = 11.sp,
                                             color = palette.textSecondary,
-                                            maxLines = 1
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
@@ -371,7 +399,7 @@ fun MainScreen(viewModel: TripViewModel = viewModel()) {
                             tier = GlassTier.CRYSTAL_PILL,
                             material = GlassMaterial.TINTED,
                             tintColor = Color(0xFF0F172A),
-                            tintAlpha = 0.74f
+                            tintAlpha = 0.78f
                         ) {
                             Text(
                                 text = state.statusBanner.orEmpty(),
@@ -594,9 +622,9 @@ fun MainScreen(viewModel: TripViewModel = viewModel()) {
                                             viewModel.searchPoi("")
                                             showAddTravelerSheet = true
                                         },
-                                        onEditTraveler = {
+                                        onEditTraveler = { traveler ->
                                             viewModel.searchPoi("")
-                                            editingTraveler = it
+                                            editingTravelerId = traveler.id
                                         },
                                         onOpenLegDetail = { legId ->
                                             viewModel.selectLegFocus(legId)
@@ -676,13 +704,17 @@ fun MainScreen(viewModel: TripViewModel = viewModel()) {
                                             isLast = idx == state.schedule.stopSchedules.lastIndex,
                                             isPendingTime = state.schedule.hasPendingLegs && idx > 0 && stopSched.incomingLeg == null,
                                             isExpanded = expandedStopId == stopSched.stop.id,
-                                            canDelete = state.activeTrip.stops.size > 1,
+                                            canDelete = true,
                                             onToggleExpand = {
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 expandedStopId = if (expandedStopId == stopSched.stop.id) null else stopSched.stop.id
                                             },
                                             onSetStayMinutes = { mins -> viewModel.setStopStayMinutes(stopSched.stop.id, mins) },
                                             onAdjustStay = { delta -> viewModel.adjustStopStay(stopSched.stop.id, delta) },
+                                            onEdit = {
+                                                viewModel.searchPoi("")
+                                                editingStopId = stopSched.stop.id
+                                            },
                                             onMoveUp = { viewModel.moveStop(idx, -1) },
                                             onMoveDown = { viewModel.moveStop(idx, +1) },
                                             onDelete = {
@@ -728,7 +760,7 @@ fun MainScreen(viewModel: TripViewModel = viewModel()) {
                                                 modifier = Modifier.size(18.dp)
                                             )
                                             Text(
-                                                text = "添加下一个途经景点",
+                                                text = if (state.activeTrip.stops.isEmpty()) "添加第一个会合景点" else "添加下一个途经景点",
                                                 color = Color.White,
                                                 fontSize = 14.5.sp,
                                                 fontWeight = FontWeight.Bold
@@ -746,7 +778,7 @@ fun MainScreen(viewModel: TripViewModel = viewModel()) {
 
     if (showAddStopSheet) {
         PoiPickerSheet(
-            title = "添加途经景点",
+            title = if (state.activeTrip.stops.isEmpty()) "设置首站会合景点" else "添加途经景点",
             city = state.activeTrip.city,
             palette = palette,
             results = state.poiResults,
@@ -756,6 +788,28 @@ fun MainScreen(viewModel: TripViewModel = viewModel()) {
             onSelectPlace = { place ->
                 viewModel.addStop(place)
                 showAddStopSheet = false
+            }
+        )
+    }
+
+    if (editingStop != null) {
+        StopEditorSheet(
+            existing = editingStop,
+            isMeetPoint = editingStopIdx == 0,
+            city = state.activeTrip.city,
+            palette = palette,
+            poiResults = state.poiResults,
+            isSearchingPoi = state.isSearchingPoi,
+            onQueryChange = viewModel::searchPoi,
+            onDismiss = { editingStopId = null },
+            onSave = { newPlace, note, stayMins ->
+                viewModel.updateStop(
+                    stopId = editingStop.id,
+                    newPlace = newPlace,
+                    note = note,
+                    stayMinutes = stayMins
+                )
+                editingStopId = null
             }
         )
     }
@@ -773,7 +827,7 @@ fun MainScreen(viewModel: TripViewModel = viewModel()) {
             onQueryChange = viewModel::searchPoi,
             onDismiss = {
                 showAddTravelerSheet = false
-                editingTraveler = null
+                editingTravelerId = null
             },
             onSave = { name, origin, mode, color, depMin ->
                 viewModel.addOrUpdateTraveler(
@@ -785,11 +839,11 @@ fun MainScreen(viewModel: TripViewModel = viewModel()) {
                     departMinute = depMin
                 )
                 showAddTravelerSheet = false
-                editingTraveler = null
+                editingTravelerId = null
             },
             onDelete = {
                 editingTraveler?.let { viewModel.removeTraveler(it.id) }
-                editingTraveler = null
+                editingTravelerId = null
             }
         )
     }
@@ -815,8 +869,12 @@ fun MainScreen(viewModel: TripViewModel = viewModel()) {
     }
 
     if (showShareSheet) {
+        val canExportTrip = com.tripmap.app.engine.TripShareCodec.canEncode(state.activeTrip)
         ShareTripSheet(
-            shareCode = remember(state.activeTrip) { viewModel.exportShareCode() },
+            canExport = canExportTrip,
+            shareCode = remember(state.activeTrip, canExportTrip) {
+                if (canExportTrip) viewModel.exportShareCode() else ""
+            },
             palette = palette,
             onCopyCode = { code ->
                 copyToClipboard(context, "TripMap 行程码", code)

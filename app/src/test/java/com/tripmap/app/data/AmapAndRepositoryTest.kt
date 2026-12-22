@@ -19,7 +19,7 @@ import java.util.concurrent.atomic.AtomicInteger
 class AmapAndRepositoryTest {
 
     @Test
-    fun parseTransitRouteHandlesNestedPolylineObjectsWalkDurationExitsAndRailway() {
+    fun parseTransitRouteHandlesNestedPolylineObjectsWalkDurationExitsRailwayAndCoLinearBuses() {
         val tmpDir = Files.createTempDirectory("tripmap_test_amap").toFile()
         try {
             val repo = LocalTripRepository(tmpDir, buildWebServiceKey = "")
@@ -46,13 +46,33 @@ class AmapAndRepositoryTest {
                         "bus": {
                           "buslines": [
                             {
-                              "name": "地铁2号线(嘉禾望岗方向)",
+                              "name": "101路(陈家祠方向)",
                               "via_num": "7",
                               "distance": "11900",
                               "cost": { "duration": "1800" },
                               "polyline": { "polyline": "113.2680,22.9950;113.2454,23.1257" },
                               "departure_stop": { "name": "广州南站", "entrance": { "name": "H口" } },
                               "arrival_stop": { "name": "陈家祠", "exit": { "name": "D口" } }
+                            },
+                            {
+                              "name": "105路(中山八路方向)",
+                              "via_num": "7",
+                              "distance": "11900"
+                            },
+                            {
+                              "name": "101路(区间车)",
+                              "via_num": "7",
+                              "distance": "11900"
+                            },
+                            {
+                              "name": "208路(荔湾方向)",
+                              "via_num": "7",
+                              "distance": "11900"
+                            },
+                            {
+                              "name": "夜36路(芳村方向)",
+                              "via_num": "7",
+                              "distance": "11900"
                             }
                           ]
                         }
@@ -109,7 +129,12 @@ class AmapAndRepositoryTest {
             assertEquals("推荐方案", leg.transitOptions[0].label)
             assertEquals("少步行", leg.transitOptions[1].label)
 
-            // Verify nested polyline parsed properly
+            // Verify co-linear buslines deduplicated and merged up to 3 lines
+            assertEquals("101路 / 105路 / 208路", leg.summary)
+            assertTrue(leg.steps[1].instruction.contains("101路 / 105路 / 208路"))
+            assertFalse(leg.steps[1].instruction.contains("夜36路"))
+
+            // Verify nested polyline parsed properly from primary bus + walking
             assertTrue(leg.polyline.size >= 3)
             // Verify walking duration uses cost.duration (390s), not raw meters (500)
             assertEquals(390, leg.steps[0].durationSec)
@@ -125,10 +150,34 @@ class AmapAndRepositoryTest {
     }
 
     @Test
+    fun amapErrorCodeMappingProducesActionableChineseMessages() {
+        assertEquals(
+            "高德 Key 平台不匹配，请填写「Web服务」类型 Key",
+            AmapWebServiceClient.mapAmapErrorMessage("10009", "USERKEY_PLAT_NOMATCH")
+        )
+        assertEquals(
+            "高德 Web 服务 Key 无效，请检查拼写",
+            AmapWebServiceClient.mapAmapErrorMessage("10001", "INVALID_USER_KEY")
+        )
+        assertEquals(
+            "高德接口配额或并发已超限，已降级离线估算",
+            AmapWebServiceClient.mapAmapErrorMessage("10003", "DAILY_QUERY_OVER_LIMIT")
+        )
+        assertEquals(
+            "高德接口配额或并发已超限，已降级离线估算",
+            AmapWebServiceClient.mapAmapErrorMessage("10021", "CUQPS_HAS_EXCEEDED_THE_LIMIT")
+        )
+        val generic = AmapWebServiceClient.mapAmapErrorMessage("20800", "OUT_OF_SERVICE")
+        assertTrue(generic.contains("OUT_OF_SERVICE"))
+        assertTrue(generic.contains("已降级离线估算"))
+    }
+
+    @Test
     fun cityCodeLookupCoversMajorCitiesAndReturnsNullForUnknown() {
         val tmpDir = Files.createTempDirectory("tripmap_test_city").toFile()
         try {
-            val client = AmapWebServiceClient(LocalTripRepository(tmpDir, buildWebServiceKey = ""))
+            val repo = LocalTripRepository(tmpDir, buildWebServiceKey = "")
+            val client = AmapWebServiceClient(repo)
             assertEquals("020", client.cityCodeFor("广州市"))
             assertEquals("0755", client.cityCodeFor("深圳"))
             assertEquals("025", client.cityCodeFor("南京"))
@@ -136,13 +185,14 @@ class AmapAndRepositoryTest {
             assertEquals("0592", client.cityCodeFor("厦门"))
             assertEquals("0757", client.cityCodeFor("佛山"))
             assertNull(client.cityCodeFor("未知小城"))
+            repo.close()
         } finally {
             tmpDir.deleteRecursively()
         }
     }
 
     @Test
-    fun failedLiveFetchDoesNotPoisonLiveCacheKey() = runBlocking {
+    fun failedLiveFetchSurfacesErrorAndDoesNotPoisonLiveCacheKey() = runBlocking {
         val tmpDir = Files.createTempDirectory("tripmap_test_cache").toFile()
         try {
             val repo = LocalTripRepository(tmpDir, buildWebServiceKey = "")
@@ -150,7 +200,6 @@ class AmapAndRepositoryTest {
             val from = LatLngPoint(22.9889, 113.2690)
             val to = LatLngPoint(23.1257, 113.2454)
 
-            // In offline test environment, passing a non-blank key causes live fetch to fail & fallback
             val result = client.computeLeg(
                 legId = "test_leg",
                 legType = LegType.APPROACH,
@@ -164,19 +213,24 @@ class AmapAndRepositoryTest {
                 webServiceKey = "fake_key_offline_test"
             )
 
-            assertFalse(result.isLiveAmapData)
+            assertFalse(result.leg.isLiveAmapData)
+            assertNotNull(result.liveErrorMessage)
             val liveCacheKey = client.buildCacheKey(from, to, TransportMode.DRIVING, isLive = true)
             assertNull("Simulated fallback must NOT be cached under live: key", repo.getCachedRoute(liveCacheKey))
+            repo.close()
         } finally {
             tmpDir.deleteRecursively()
         }
     }
 
     @Test
-    fun repositoryHandlesConcurrentRouteCacheWritesWithoutCorruption() {
+    fun repositoryAsyncLoadPersistsDarkMapAndHandlesConcurrentCacheWrites() = runBlocking {
         val tmpDir = Files.createTempDirectory("tripmap_test_concurrency").toFile()
         try {
             val repo = LocalTripRepository(tmpDir, buildWebServiceKey = "build_key_123")
+            val initial = repo.loadInitialStateAsync()
+            repo.saveAppState(initial.copy(isDarkMap = true, forceDemoMap = true))
+
             val threads = 12
             val perThread = 15
             val pool = Executors.newFixedThreadPool(threads)
@@ -219,17 +273,23 @@ class AmapAndRepositoryTest {
             latch.await()
             pool.shutdown()
             repo.awaitPendingWritesForTest()
+            repo.close()
+            assertTrue(repo.isClosedForTest())
 
             assertEquals("Zero exceptions expected under concurrent cache writes", 0, errors.get())
 
-            // Reload from disk in a fresh repository instance to verify JSON file integrity
+            // Reload asynchronously in a fresh repository instance to verify JSON integrity & persisted map flags
             val reloaded = LocalTripRepository(tmpDir, buildWebServiceKey = "build_key_123")
+            val loadedState = reloaded.loadInitialStateAsync()
+            assertTrue(loadedState.isDarkMap)
+            assertTrue(loadedState.forceDemoMap)
             assertEquals("build_key_123", reloaded.getEffectiveWebServiceKey(LocalAppState()))
             assertEquals("", reloaded.getEffectiveWebServiceKey(LocalAppState(forceDemoRouting = true)))
 
             // Verify TTL eviction
             val someKey = "live:t0_0"
             assertNull(reloaded.getCachedRoute(someKey, maxAgeMs = -1L))
+            reloaded.close()
         } finally {
             tmpDir.deleteRecursively()
         }

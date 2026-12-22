@@ -23,6 +23,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -135,6 +136,8 @@ private fun RealAmapTextureLayer(
     val lifecycleOwner = LocalLifecycleOwner.current
     val mapView = remember { TextureMapView(context) }
     var aMapRef by remember { mutableStateOf<AMap?>(null) }
+    val latestOnMapCameraMoved by rememberUpdatedState(onMapCameraMoved)
+    val latestOnMarkerTapped by rememberUpdatedState(onMarkerTapped)
 
     // Cache generated retina marker icons so overlay updates don't churn ARGB_8888 Bitmaps
     val markerIconCache = remember {
@@ -147,9 +150,20 @@ private fun RealAmapTextureLayer(
 
     DisposableEffect(lifecycleOwner, mapView) {
         var isDestroyed = false
+        val postTileRefresh220 = Runnable {
+            if (!isDestroyed) latestOnMapCameraMoved()
+        }
+        val postTileRefresh600 = Runnable {
+            if (!isDestroyed) latestOnMapCameraMoved()
+        }
+        fun clearPendingTileRefreshes() {
+            mapView.removeCallbacks(postTileRefresh220)
+            mapView.removeCallbacks(postTileRefresh600)
+        }
         fun safeDestroy() {
             if (!isDestroyed) {
                 isDestroyed = true
+                clearPendingTileRefreshes()
                 runCatching { mapView.onPause() }
                 runCatching { mapView.onDestroy() }
             }
@@ -166,16 +180,31 @@ private fun RealAmapTextureLayer(
             isTiltGesturesEnabled = true
             isRotateGesturesEnabled = true
         }
+        aMap.setOnMapLoadedListener {
+            if (!isDestroyed) latestOnMapCameraMoved()
+        }
         aMap.setOnCameraChangeListener(object : AMap.OnCameraChangeListener {
-            override fun onCameraChange(position: CameraPosition?) = onMapCameraMoved()
-            override fun onCameraChangeFinish(position: CameraPosition?) = onMapCameraMoved()
+            override fun onCameraChange(position: CameraPosition?) {
+                clearPendingTileRefreshes()
+                if (!isDestroyed) latestOnMapCameraMoved()
+            }
+
+            override fun onCameraChangeFinish(position: CameraPosition?) {
+                clearPendingTileRefreshes()
+                if (!isDestroyed) {
+                    latestOnMapCameraMoved()
+                    // Re-sample Liquid Glass backdrop after async HD tiles finish uploading/fading in
+                    mapView.postDelayed(postTileRefresh220, 220L)
+                    mapView.postDelayed(postTileRefresh600, 600L)
+                }
+            }
         })
         aMap.setOnMarkerClickListener { marker ->
             val tag = marker.`object` as? String
             if (tag != null && tag.startsWith("trav:")) {
-                onMarkerTapped(tag.removePrefix("trav:"))
+                latestOnMarkerTapped(tag.removePrefix("trav:"))
             } else {
-                onMarkerTapped(null)
+                latestOnMarkerTapped(null)
             }
             true
         }
@@ -184,13 +213,17 @@ private fun RealAmapTextureLayer(
             if (isDestroyed) return@LifecycleEventObserver
             when (event) {
                 Lifecycle.Event.ON_RESUME -> runCatching { mapView.onResume() }
-                Lifecycle.Event.ON_PAUSE -> runCatching { mapView.onPause() }
+                Lifecycle.Event.ON_PAUSE -> {
+                    clearPendingTileRefreshes()
+                    runCatching { mapView.onPause() }
+                }
                 Lifecycle.Event.ON_DESTROY -> safeDestroy()
                 else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
+            clearPendingTileRefreshes()
             lifecycleOwner.lifecycle.removeObserver(observer)
             markerIconCache.clear()
             safeDestroy()
@@ -323,8 +356,53 @@ private fun RealAmapTextureLayer(
         onMapCameraMoved()
     }
 
-    // Effect 2: Camera framing ONLY on trip change, focus selection, or explicit recenter button
-    LaunchedEffect(trip.id, trip.stops.size, trip.travelers.size, selectedTravelerId, selectedLegId, recenterNonce, aMapRef) {
+    // Geometry signature tracks trip ID, ordered traveler origins, and ordered stop coordinates
+    // so editing an origin or reordering/replacing stops automatically re-frames the camera.
+    val cameraGeometrySignature = remember(trip) {
+        buildString {
+            append(trip.id).append('|')
+            trip.travelers.forEach { t ->
+                append(t.id).append(':')
+                    .append(t.origin.point.lat).append(',')
+                    .append(t.origin.point.lng).append(';')
+            }
+            append('|')
+            trip.stops.forEach { s ->
+                append(s.id).append(':')
+                    .append(s.point.lat).append(',')
+                    .append(s.point.lng).append(';')
+            }
+        }
+    }
+
+    // Track focused leg polyline endpoints/midpoint so focused camera re-frames once async route arrives.
+    val focusedLegKey = when {
+        selectedLegId != null -> selectedLegId
+        selectedTravelerId != null -> trip.stops.firstOrNull()?.let { trip.approachLegKey(selectedTravelerId, it.id) }
+        else -> null
+    }
+    val focusedLeg = focusedLegKey?.let { legsById[it] }
+    val focusedPolylineSignature = remember(focusedLegKey, focusedLeg?.polyline, focusedLeg?.mode) {
+        val poly = focusedLeg?.polyline
+        if (focusedLeg == null || poly.isNullOrEmpty()) {
+            ""
+        } else {
+            val first = poly.first()
+            val mid = poly[poly.size / 2]
+            val last = poly.last()
+            "${focusedLeg.id}|${focusedLeg.mode.name}|${poly.size}|${first.lat},${first.lng}|${mid.lat},${mid.lng}|${last.lat},${last.lng}"
+        }
+    }
+
+    // Effect 2: Camera framing on geometry/order change, focus selection, focused route load, or recenter button
+    LaunchedEffect(
+        cameraGeometrySignature,
+        selectedTravelerId,
+        selectedLegId,
+        focusedPolylineSignature,
+        recenterNonce,
+        aMapRef
+    ) {
         val aMap = aMapRef ?: return@LaunchedEffect
         val focusPoints = buildList<LatLng> {
             when {
@@ -420,7 +498,8 @@ private fun CartographicDemoMapCanvas(
         onMapCameraMoved()
     }
 
-    // Subtle animated route dash flow
+    // Subtle animated route dash flow (intentionally kept local to Canvas without calling
+    // onMapCameraMoved() at 60fps so idle demo mode remains low-power and only resamples glass on interaction/state change).
     val infiniteTransition = rememberInfiniteTransition(label = "routeFlow")
     val dashPhase by infiniteTransition.animateFloat(
         initialValue = 0f,

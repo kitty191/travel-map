@@ -17,6 +17,16 @@ val localProperties = Properties().apply {
 val amapAndroidKey = (localProperties.getProperty("AMAP_ANDROID_KEY") ?: "").trim().replace("\"", "")
 val amapWebServiceKey = (localProperties.getProperty("AMAP_WEB_SERVICE_KEY") ?: "").trim().replace("\"", "")
 
+val releaseStoreFile = (localProperties.getProperty("RELEASE_STORE_FILE") ?: "").trim()
+val releaseStorePassword = (localProperties.getProperty("RELEASE_STORE_PASSWORD") ?: "").trim()
+val releaseKeyAlias = (localProperties.getProperty("RELEASE_KEY_ALIAS") ?: "").trim()
+val releaseKeyPassword = (localProperties.getProperty("RELEASE_KEY_PASSWORD") ?: "").trim()
+val hasReleaseSigning = releaseStoreFile.isNotEmpty() &&
+    releaseStorePassword.isNotEmpty() &&
+    releaseKeyAlias.isNotEmpty() &&
+    releaseKeyPassword.isNotEmpty() &&
+    rootProject.file(releaseStoreFile).exists()
+
 android {
     namespace = "com.tripmap.app"
     compileSdk = 35
@@ -37,10 +47,24 @@ android {
         }
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = rootProject.file(releaseStoreFile)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

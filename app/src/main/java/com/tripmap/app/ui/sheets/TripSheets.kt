@@ -4,6 +4,7 @@ import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,10 +32,13 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,11 +52,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tripmap.app.engine.ScheduleCalculator
 import com.tripmap.app.model.ComputedLeg
+import com.tripmap.app.model.LatLngPoint
 import com.tripmap.app.model.PoiPlace
 import com.tripmap.app.model.TransportMode
 import com.tripmap.app.model.Traveler
 import com.tripmap.app.model.TravelerColorPalette
 import com.tripmap.app.model.Trip
+import com.tripmap.app.model.TripStop
 import com.tripmap.app.ui.components.GlassBottomModalSheet
 import com.tripmap.app.ui.components.GlassPillInput
 import com.tripmap.app.ui.components.SoftActionChip
@@ -63,6 +69,30 @@ import com.tripmap.app.ui.glass.GlassPalette
 import com.tripmap.app.ui.glass.GlassSegmentedLens
 import com.tripmap.app.ui.glass.GlassSlideToNavigate
 import kotlin.math.roundToInt
+
+private val NullablePoiPlaceSaver = listSaver<PoiPlace?, String>(
+    save = { poi ->
+        if (poi == null) {
+            emptyList()
+        } else {
+            listOf(poi.id, poi.name, poi.address, poi.point.lat.toString(), poi.point.lng.toString())
+        }
+    },
+    restore = { saved ->
+        if (saved.size < 5) {
+            null
+        } else {
+            val lat = saved[3].toDoubleOrNull() ?: return@listSaver null
+            val lng = saved[4].toDoubleOrNull() ?: return@listSaver null
+            PoiPlace(
+                id = saved[0],
+                name = saved[1],
+                address = saved[2],
+                point = LatLngPoint(lat = lat, lng = lng)
+            )
+        }
+    }
+)
 
 @Composable
 fun PoiPickerSheet(
@@ -75,7 +105,7 @@ fun PoiPickerSheet(
     onDismiss: () -> Unit,
     onSelectPlace: (PoiPlace) -> Unit
 ) {
-    var query by remember { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf("") }
 
     GlassBottomModalSheet(
         title = title,
@@ -157,6 +187,193 @@ fun PoiPickerSheet(
 }
 
 @Composable
+fun StopEditorSheet(
+    existing: TripStop,
+    isMeetPoint: Boolean,
+    city: String,
+    palette: GlassPalette,
+    poiResults: List<PoiPlace>,
+    isSearchingPoi: Boolean,
+    onQueryChange: (String) -> Unit,
+    onDismiss: () -> Unit,
+    onSave: (PoiPlace, String, Int) -> Unit
+) {
+    var selectedPlace by rememberSaveable(existing.id, stateSaver = NullablePoiPlaceSaver) {
+        mutableStateOf(
+            PoiPlace(
+                id = existing.id,
+                name = existing.name,
+                address = existing.address,
+                point = existing.point
+            )
+        )
+    }
+    var note by rememberSaveable(existing.id) { mutableStateOf(existing.note) }
+    var stayMinutes by rememberSaveable(existing.id) { mutableIntStateOf(existing.stayMinutes) }
+    var query by rememberSaveable(existing.id) { mutableStateOf("") }
+
+    val activePlace = selectedPlace ?: PoiPlace(
+        id = existing.id,
+        name = existing.name,
+        address = existing.address,
+        point = existing.point
+    )
+
+    GlassBottomModalSheet(
+        title = if (isMeetPoint) "编辑首站会合点 · ${existing.name}" else "编辑途经景点 · ${existing.name}",
+        subtitle = "可更换地点、修改游玩时长与打卡备注",
+        palette = palette,
+        onDismiss = onDismiss
+    ) {
+        Column(
+            modifier = Modifier.verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            GlassInnerTile(
+                palette = palette,
+                cornerRadius = 16.dp,
+                accentHighlight = if (isMeetPoint) palette.accentRose else palette.accentBlue,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Text(
+                        text = "当前选定地点：${activePlace.name}",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.textPrimary
+                    )
+                    if (activePlace.address.isNotBlank()) {
+                        Text(
+                            text = activePlace.address,
+                            fontSize = 11.5.sp,
+                            color = palette.textMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            val stayText = if (stayMinutes >= 60) {
+                val h = stayMinutes / 60
+                val m = stayMinutes % 60
+                if (m == 0) "${h}小时" else "${h}小时${m}分"
+            } else {
+                "${stayMinutes}分钟"
+            }
+            Text(
+                text = "预计停留时长：$stayText",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.textSecondary
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                listOf(30 to "30分", 60 to "1小时", 90 to "1.5h", 120 to "2小时", 180 to "3小时").forEach { (mins, label) ->
+                    val active = stayMinutes == mins
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                if (active) palette.accentBlue
+                                else palette.textPrimary.copy(alpha = 0.06f)
+                            )
+                            .clickable { stayMinutes = mins }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = label,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (active) Color.White else palette.textSecondary
+                        )
+                    }
+                }
+                SoftActionChip("-15m", palette) { stayMinutes = (stayMinutes - 15).coerceIn(15, 480) }
+                SoftActionChip("+15m", palette) { stayMinutes = (stayMinutes + 15).coerceIn(15, 480) }
+            }
+
+            GlassPillInput(
+                value = note,
+                onValueChange = { note = it },
+                placeholder = "打卡备注（如：首站碰头 / 顺路吃茶点）",
+                palette = palette
+            )
+
+            Text(
+                text = "更换地点（搜索 $city 景点、餐厅或地标）：",
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.textSecondary
+            )
+
+            GlassPillInput(
+                value = query,
+                onValueChange = {
+                    query = it
+                    onQueryChange(it)
+                },
+                placeholder = "输入新地点名称进行替换...",
+                palette = palette,
+                leadingIcon = Icons.Rounded.Search,
+                isLoading = isSearchingPoi
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                poiResults.take(10).forEach { place ->
+                    val isSelected = place.point == activePlace.point && place.name == activePlace.name
+                    GlassInnerTile(
+                        palette = palette,
+                        cornerRadius = 14.dp,
+                        accentHighlight = if (isSelected) palette.accentBlue else null,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { selectedPlace = place }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(place.name, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
+                                Text(place.address, fontSize = 11.sp, color = palette.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            if (isSelected) {
+                                Icon(Icons.Rounded.Check, contentDescription = null, tint = palette.accentBlue, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Brush.horizontalGradient(listOf(Color(0xFF2563EB), Color(0xFF0EA5E9))))
+                    .clickable { onSave(activePlace, note, stayMinutes) }
+                    .padding(vertical = 13.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("保存景点修改", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
+            }
+        }
+    }
+}
+
+@Composable
 fun TravelerEditorSheet(
     existing: Traveler?,
     city: String,
@@ -170,18 +387,27 @@ fun TravelerEditorSheet(
     onSave: (String, PoiPlace, TransportMode, Long, Int) -> Unit,
     onDelete: () -> Unit
 ) {
-    var name by remember(existing?.id) { mutableStateOf(existing?.name ?: "") }
-    var selectedOrigin by remember(existing?.id) {
+    var name by rememberSaveable(existing?.id) { mutableStateOf(existing?.name ?: "") }
+    var selectedOrigin by rememberSaveable(existing?.id, stateSaver = NullablePoiPlaceSaver) {
         mutableStateOf(existing?.origin ?: poiResults.firstOrNull())
     }
-    var selectedMode by remember(existing?.id) { mutableStateOf(existing?.mode ?: TransportMode.TRANSIT) }
-    var selectedColor by remember(existing?.id) {
-        mutableStateOf(existing?.colorHex ?: suggestedColorHex)
+    var selectedModeName by rememberSaveable(existing?.id) {
+        mutableStateOf((existing?.mode ?: TransportMode.TRANSIT).name)
     }
-    var departMinute by remember(existing?.id) {
+    val selectedMode = TransportMode.entries.firstOrNull { it.name == selectedModeName } ?: TransportMode.TRANSIT
+    var selectedColor by rememberSaveable(existing?.id) {
+        mutableLongStateOf(existing?.colorHex ?: suggestedColorHex)
+    }
+    var departMinute by rememberSaveable(existing?.id) {
         mutableIntStateOf(existing?.departMinuteOfDay ?: (9 * 60 + 30))
     }
-    var query by remember(existing?.id) { mutableStateOf("") }
+    var query by rememberSaveable(existing?.id) { mutableStateOf("") }
+
+    LaunchedEffect(poiResults) {
+        if (existing == null && selectedOrigin == null && poiResults.isNotEmpty()) {
+            selectedOrigin = poiResults.first()
+        }
+    }
 
     GlassBottomModalSheet(
         title = if (existing == null) "添加同行成员" else "编辑成员 · ${existing.name}",
@@ -235,7 +461,7 @@ fun TravelerEditorSheet(
                     selected = selectedMode,
                     accentColor = Color(selectedColor),
                     isDark = palette.isDark,
-                    onSelect = { selectedMode = it }
+                    onSelect = { selectedModeName = it.name }
                 )
             }
 
@@ -469,13 +695,14 @@ fun LegDetailSheet(
 
 @Composable
 fun ShareTripSheet(
+    canExport: Boolean,
     shareCode: String,
     palette: GlassPalette,
     onCopyCode: (String) -> Unit,
     onImportCode: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var importText by remember { mutableStateOf("") }
+    var importText by rememberSaveable { mutableStateOf("") }
 
     GlassBottomModalSheet(
         title = "无服务器分享行程",
@@ -487,11 +714,17 @@ fun ShareTripSheet(
             modifier = Modifier.verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            GlassInnerTile(palette = palette, cornerRadius = 16.dp, modifier = Modifier.fillMaxWidth()) {
+            GlassInnerTile(
+                palette = palette,
+                cornerRadius = 16.dp,
+                accentHighlight = if (canExport) null else palette.accentRose,
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 Text(
-                    text = shareCode,
-                    fontSize = 11.5.sp,
-                    color = palette.textSecondary,
+                    text = if (canExport) shareCode else "请先添加至少 1 位成员与 1 个景点后再分享",
+                    fontSize = if (canExport) 11.5.sp else 12.5.sp,
+                    fontWeight = if (canExport) FontWeight.Normal else FontWeight.SemiBold,
+                    color = if (canExport) palette.textSecondary else palette.accentRose,
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(12.dp)
@@ -501,14 +734,21 @@ fun ShareTripSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
-                    .background(Brush.horizontalGradient(listOf(Color(0xFF059669), Color(0xFF10B981))))
-                    .clickable { onCopyCode(shareCode) }
+                    .background(
+                        if (canExport) Brush.horizontalGradient(listOf(Color(0xFF059669), Color(0xFF10B981)))
+                        else Brush.horizontalGradient(listOf(Color(0xFF94A3B8), Color(0xFF94A3B8)))
+                    )
+                    .clickable(enabled = canExport) { onCopyCode(shareCode) }
                     .padding(vertical = 13.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Icon(TripIcons.ContentCopy, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                    Text("一键复制行程码发微信", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = if (canExport) "一键复制行程码发微信" else "补齐成员与景点后可复制",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
 
@@ -547,11 +787,11 @@ fun TripSwitcherSheet(
     onCreate: (String, String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var newTitle by remember { mutableStateOf("") }
-    var newCity by remember { mutableStateOf("广州") }
-    var editingTripId by remember { mutableStateOf<String?>(null) }
-    var editTitle by remember { mutableStateOf("") }
-    var editCity by remember { mutableStateOf("") }
+    var newTitle by rememberSaveable { mutableStateOf("") }
+    var newCity by rememberSaveable { mutableStateOf("广州") }
+    var editingTripId by rememberSaveable { mutableStateOf<String?>(null) }
+    var editTitle by rememberSaveable { mutableStateOf("") }
+    var editCity by rememberSaveable { mutableStateOf("") }
 
     GlassBottomModalSheet(
         title = "我的旅行规划",
@@ -706,7 +946,7 @@ fun SettingsSheet(
     onToggleDemoMap: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    var keyInput by remember(customWebKey) { mutableStateOf(customWebKey) }
+    var keyInput by rememberSaveable(customWebKey) { mutableStateOf(customWebKey) }
     val agslActive = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
 
     GlassBottomModalSheet(

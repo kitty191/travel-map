@@ -95,14 +95,21 @@ class ScheduleAndShareEngineTest {
     }
 
     @Test
-    fun emptyStopsAndOvernightFormattingWorkCleanly() {
+    fun emptyStopsAndMultiDayFormattingWorkCleanly() {
         val emptyTrip = GuangzhouDemoData.createDefaultGuangzhouTrip().copy(stops = emptyList())
         val res = ScheduleCalculator.calculate(emptyTrip, emptyMap())
         assertTrue(res.stopSchedules.isEmpty())
         assertTrue(res.travelerSchedules.isEmpty())
 
+        assertEquals("00:00", ScheduleCalculator.formatMinuteOfDay(0))
+        assertEquals("10:30", ScheduleCalculator.formatMinuteOfDay(10 * 60 + 30))
         assertEquals("+1天 00:15", ScheduleCalculator.formatMinuteOfDay(24 * 60 + 15))
+        assertEquals("+2天 01:30", ScheduleCalculator.formatMinuteOfDay(2 * 1440 + 90))
+        assertEquals("+3天 00:05", ScheduleCalculator.formatMinuteOfDay(3 * 1440 + 5))
         assertEquals("前一天 23:45", ScheduleCalculator.formatMinuteOfDay(-15))
+        assertEquals("前一天 00:00", ScheduleCalculator.formatMinuteOfDay(-1440))
+        assertEquals("前2天 23:59", ScheduleCalculator.formatMinuteOfDay(-1441))
+        assertEquals("前3天 23:30", ScheduleCalculator.formatMinuteOfDay(-2 * 1440 - 30))
         assertEquals("3.2 km", ScheduleCalculator.formatDistance(3200))
     }
 
@@ -155,9 +162,16 @@ class ScheduleAndShareEngineTest {
         val badCode = TripShareCodec.encode(badTrip)
         assertTrue(TripShareCodec.decode(badCode).isFailure)
 
-        // Reject empty stops
+        // Reject empty stops & verify canEncode precondition matches decode validation
         val emptyStopTrip = GuangzhouDemoData.createDefaultGuangzhouTrip().copy(stops = emptyList())
+        assertFalse(TripShareCodec.canEncode(emptyStopTrip))
         assertTrue(TripShareCodec.decode(TripShareCodec.encode(emptyStopTrip)).isFailure)
+
+        val emptyTravelerTrip = GuangzhouDemoData.createDefaultGuangzhouTrip().copy(travelers = emptyList())
+        assertFalse(TripShareCodec.canEncode(emptyTravelerTrip))
+        assertTrue(TripShareCodec.decode(TripShareCodec.encode(emptyTravelerTrip)).isFailure)
+
+        assertTrue(TripShareCodec.canEncode(GuangzhouDemoData.createDefaultGuangzhouTrip()))
     }
 
     private fun fakeLeg(

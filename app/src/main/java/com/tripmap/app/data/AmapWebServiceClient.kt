@@ -29,9 +29,47 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
+data class RouteFetchResult(
+    val leg: ComputedLeg,
+    val liveErrorMessage: String? = null
+)
+
+data class PoiSearchResult(
+    val places: List<PoiPlace>,
+    val liveErrorMessage: String? = null
+)
+
+interface RoutingClient {
+    suspend fun computeLeg(
+        legId: String,
+        legType: LegType,
+        travelerId: String?,
+        fromName: String,
+        fromPoint: LatLngPoint,
+        toName: String,
+        toPoint: LatLngPoint,
+        mode: TransportMode,
+        city: String,
+        webServiceKey: String,
+        forceRefresh: Boolean = false
+    ): RouteFetchResult
+
+    suspend fun searchPoi(
+        keyword: String,
+        city: String,
+        webServiceKey: String
+    ): PoiSearchResult
+}
+
 class AmapWebServiceClient(
     private val repository: LocalTripRepository
-) {
+) : RoutingClient {
+
+    private sealed interface LiveApiOutcome<out T> {
+        data class Success<T>(val value: T) : LiveApiOutcome<T>
+        data class Failure(val userMessage: String) : LiveApiOutcome<Nothing>
+    }
+
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(12, TimeUnit.SECONDS)
@@ -45,7 +83,7 @@ class AmapWebServiceClient(
     // In-memory cache of coordinate grid -> AMap citycode to avoid repeated regeo calls
     private val resolvedCityCodeCache = ConcurrentHashMap<String, String>()
 
-    suspend fun computeLeg(
+    override suspend fun computeLeg(
         legId: String,
         legType: LegType,
         travelerId: String?,
@@ -56,26 +94,30 @@ class AmapWebServiceClient(
         mode: TransportMode,
         city: String,
         webServiceKey: String,
-        forceRefresh: Boolean = false
-    ): ComputedLeg = withContext(Dispatchers.IO) {
+        forceRefresh: Boolean
+    ): RouteFetchResult = withContext(Dispatchers.IO) {
         val hasLiveKey = webServiceKey.isNotBlank()
         val cacheKey = buildCacheKey(fromPoint, toPoint, mode, isLive = true)
 
         if (hasLiveKey && !forceRefresh) {
             repository.getCachedRoute(cacheKey)?.let { cached ->
-                return@withContext cached.copy(
-                    id = legId,
-                    legType = legType,
-                    travelerId = travelerId,
-                    fromName = fromName,
-                    toName = toName
+                return@withContext RouteFetchResult(
+                    leg = cached.copy(
+                        id = legId,
+                        legType = legType,
+                        travelerId = travelerId,
+                        fromName = fromName,
+                        toName = toName
+                    ),
+                    liveErrorMessage = null
                 )
             }
         }
 
+        var errorMessage: String? = null
         if (hasLiveKey) {
-            val live = runCatching {
-                fetchLiveAmapRoute(
+            when (
+                val outcome = fetchLiveAmapRoute(
                     legId = legId,
                     legType = legType,
                     travelerId = travelerId,
@@ -87,16 +129,19 @@ class AmapWebServiceClient(
                     city = city,
                     key = webServiceKey
                 )
-            }.getOrNull()
-
-            if (live != null) {
-                // Only persist verified live AMap responses so transient failures never poison the 24h cache
-                repository.putCachedRoute(cacheKey, live)
-                return@withContext live
+            ) {
+                is LiveApiOutcome.Success -> {
+                    // Only persist verified live AMap responses so transient/config errors never poison 24h cache
+                    repository.putCachedRoute(cacheKey, outcome.value)
+                    return@withContext RouteFetchResult(leg = outcome.value, liveErrorMessage = null)
+                }
+                is LiveApiOutcome.Failure -> {
+                    errorMessage = outcome.userMessage
+                }
             }
         }
 
-        buildSimulatedRoute(
+        val simulated = buildSimulatedRoute(
             legId = legId,
             legType = legType,
             travelerId = travelerId,
@@ -107,13 +152,14 @@ class AmapWebServiceClient(
             mode = mode,
             city = city
         )
+        RouteFetchResult(leg = simulated, liveErrorMessage = errorMessage)
     }
 
-    suspend fun searchPoi(
+    override suspend fun searchPoi(
         keyword: String,
         city: String,
         webServiceKey: String
-    ): List<PoiPlace> = withContext(Dispatchers.IO) {
+    ): PoiSearchResult = withContext(Dispatchers.IO) {
         val query = keyword.trim()
         val presets = GuangzhouDemoData.presetsForCity(city)
         val localMatches = presets.filter {
@@ -123,28 +169,55 @@ class AmapWebServiceClient(
         }
 
         if (webServiceKey.isBlank() || query.isEmpty()) {
-            return@withContext localMatches
+            return@withContext PoiSearchResult(places = localMatches, liveErrorMessage = null)
         }
 
-        val remote = runCatching {
+        try {
             val url = "https://restapi.amap.com/v5/place/text".toHttpUrl().newBuilder()
                 .addQueryParameter("key", webServiceKey)
                 .addQueryParameter("keywords", query)
                 .addQueryParameter("region", city)
-                // Soft-bias toward trip city while allowing cross-city traveler origins (e.g. nearby airports/HSR)
                 .addQueryParameter("city_limit", "false")
                 .addQueryParameter("page_size", "12")
                 .build()
 
             val request = Request.Builder().url(url).get().build()
             httpClient.newCall(request).execute().use { resp ->
-                if (!resp.isSuccessful) return@use emptyList()
+                if (!resp.isSuccessful) {
+                    val err = mapAmapErrorMessage(
+                        infocode = "",
+                        info = "HTTP ${resp.code}"
+                    )
+                    return@withContext PoiSearchResult(places = localMatches, liveErrorMessage = err)
+                }
                 val body = resp.body?.string().orEmpty()
-                parsePoiSearchResponse(body, city)
-            }
-        }.getOrDefault(emptyList())
+                val root = runCatching { jsonParser.parseToJsonElement(body).jsonObject }.getOrNull()
+                    ?: return@withContext PoiSearchResult(
+                        places = localMatches,
+                        liveErrorMessage = mapAmapErrorMessage("", "响应格式异常")
+                    )
 
-        remote.ifEmpty { localMatches }
+                if (root.str("status") != "1") {
+                    val err = mapAmapErrorMessage(
+                        infocode = root.str("infocode"),
+                        info = root.str("info")
+                    )
+                    return@withContext PoiSearchResult(places = localMatches, liveErrorMessage = err)
+                }
+
+                val parsed = parsePoiSearchResponse(body, city)
+                PoiSearchResult(
+                    places = parsed.ifEmpty { localMatches },
+                    liveErrorMessage = null
+                )
+            }
+        } catch (e: Exception) {
+            val reason = e.javaClass.simpleName.ifBlank { "网络异常" }
+            PoiSearchResult(
+                places = localMatches,
+                liveErrorMessage = mapAmapErrorMessage("", reason)
+            )
+        }
     }
 
     internal fun parsePoiSearchResponse(body: String, fallbackCity: String): List<PoiPlace> {
@@ -183,71 +256,95 @@ class AmapWebServiceClient(
         mode: TransportMode,
         city: String,
         key: String
-    ): ComputedLeg? {
-        val origin = String.format(Locale.US, "%.6f,%.6f", fromPoint.lng, fromPoint.lat)
-        val destination = String.format(Locale.US, "%.6f,%.6f", toPoint.lng, toPoint.lat)
+    ): LiveApiOutcome<ComputedLeg> {
+        return try {
+            val origin = String.format(Locale.US, "%.6f,%.6f", fromPoint.lng, fromPoint.lat)
+            val destination = String.format(Locale.US, "%.6f,%.6f", toPoint.lng, toPoint.lat)
 
-        val url = when (mode) {
-            TransportMode.DRIVING -> "https://restapi.amap.com/v5/direction/driving".toHttpUrl().newBuilder()
-                .addQueryParameter("key", key)
-                .addQueryParameter("origin", origin)
-                .addQueryParameter("destination", destination)
-                .addQueryParameter("show_fields", "cost,polyline")
-                .build()
-
-            TransportMode.WALKING -> "https://restapi.amap.com/v5/direction/walking".toHttpUrl().newBuilder()
-                .addQueryParameter("key", key)
-                .addQueryParameter("origin", origin)
-                .addQueryParameter("destination", destination)
-                .addQueryParameter("show_fields", "cost,polyline")
-                .build()
-
-            TransportMode.RIDING -> "https://restapi.amap.com/v5/direction/bicycling".toHttpUrl().newBuilder()
-                .addQueryParameter("key", key)
-                .addQueryParameter("origin", origin)
-                .addQueryParameter("destination", destination)
-                .addQueryParameter("show_fields", "cost,polyline")
-                .build()
-
-            TransportMode.TRANSIT -> {
-                val staticCode = cityCodeFor(city)
-                val possiblyCrossCity = haversineMeters(fromPoint, toPoint) > 35_000.0
-                val city1 = if (staticCode != null && !possiblyCrossCity) {
-                    staticCode
-                } else {
-                    resolveCityCode(fromPoint, key) ?: staticCode ?: "020"
-                }
-                val city2 = if (staticCode != null && !possiblyCrossCity) {
-                    staticCode
-                } else {
-                    resolveCityCode(toPoint, key) ?: staticCode ?: city1
-                }
-                "https://restapi.amap.com/v5/direction/transit/integrated".toHttpUrl().newBuilder()
+            val url = when (mode) {
+                TransportMode.DRIVING -> "https://restapi.amap.com/v5/direction/driving".toHttpUrl().newBuilder()
                     .addQueryParameter("key", key)
                     .addQueryParameter("origin", origin)
                     .addQueryParameter("destination", destination)
-                    .addQueryParameter("city1", city1)
-                    .addQueryParameter("city2", city2)
                     .addQueryParameter("show_fields", "cost,polyline")
                     .build()
-            }
-        }
 
-        val request = Request.Builder().url(url).get().build()
-        httpClient.newCall(request).execute().use { resp ->
-            if (!resp.isSuccessful) return null
-            val body = resp.body?.string().orEmpty()
-            return parseDirectionResponse(
-                body = body,
-                legId = legId,
-                legType = legType,
-                travelerId = travelerId,
-                fromName = fromName,
-                fromPoint = fromPoint,
-                toName = toName,
-                toPoint = toPoint,
-                mode = mode
-            )
+                TransportMode.WALKING -> "https://restapi.amap.com/v5/direction/walking".toHttpUrl().newBuilder()
+                    .addQueryParameter("key", key)
+                    .addQueryParameter("origin", origin)
+                    .addQueryParameter("destination", destination)
+                    .addQueryParameter("show_fields", "cost,polyline")
+                    .build()
+
+                TransportMode.RIDING -> "https://restapi.amap.com/v5/direction/bicycling".toHttpUrl().newBuilder()
+                    .addQueryParameter("key", key)
+                    .addQueryParameter("origin", origin)
+                    .addQueryParameter("destination", destination)
+                    .addQueryParameter("show_fields", "cost,polyline")
+                    .build()
+
+                TransportMode.TRANSIT -> {
+                    val staticCode = cityCodeFor(city)
+                    val possiblyCrossCity = haversineMeters(fromPoint, toPoint) > 35_000.0
+                    val city1 = if (staticCode != null && !possiblyCrossCity) {
+                        staticCode
+                    } else {
+                        resolveCityCode(fromPoint, key) ?: staticCode ?: "020"
+                    }
+                    val city2 = if (staticCode != null && !possiblyCrossCity) {
+                        staticCode
+                    } else {
+                        resolveCityCode(toPoint, key) ?: staticCode ?: city1
+                    }
+                    "https://restapi.amap.com/v5/direction/transit/integrated".toHttpUrl().newBuilder()
+                        .addQueryParameter("key", key)
+                        .addQueryParameter("origin", origin)
+                        .addQueryParameter("destination", destination)
+                        .addQueryParameter("city1", city1)
+                        .addQueryParameter("city2", city2)
+                        .addQueryParameter("show_fields", "cost,polyline")
+                        .build()
+                }
+            }
+
+            val request = Request.Builder().url(url).get().build()
+            httpClient.newCall(request).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return LiveApiOutcome.Failure(mapAmapErrorMessage("", "HTTP ${resp.code}"))
+                }
+                val body = resp.body?.string().orEmpty()
+                val root = runCatching { jsonParser.parseToJsonElement(body).jsonObject }.getOrNull()
+                    ?: return LiveApiOutcome.Failure(mapAmapErrorMessage("", "响应解析失败"))
+
+                if (root.str("status") != "1") {
+                    return LiveApiOutcome.Failure(
+                        mapAmapErrorMessage(
+                            infocode = root.str("infocode"),
+                            info = root.str("info")
+                        )
+                    )
+                }
+
+                val parsed = parseDirectionResponse(
+                    body = body,
+                    legId = legId,
+                    legType = legType,
+                    travelerId = travelerId,
+                    fromName = fromName,
+                    fromPoint = fromPoint,
+                    toName = toName,
+                    toPoint = toPoint,
+                    mode = mode
+                )
+                if (parsed != null) {
+                    LiveApiOutcome.Success(parsed)
+                } else {
+                    LiveApiOutcome.Failure(mapAmapErrorMessage("", "未查询到可用路线"))
+                }
+            }
+        } catch (e: Exception) {
+            val reason = e.javaClass.simpleName.ifBlank { "网络异常" }
+            LiveApiOutcome.Failure(mapAmapErrorMessage("", reason))
         }
     }
 
@@ -411,20 +508,27 @@ class AmapWebServiceClient(
                         steps.add(RouteStep("步行约 ${wDist} 米", "步行", wDist, wDur))
                     }
                 }
-                (seg.obj("bus")?.arr("buslines")?.firstOrNull() as? JsonObject)?.let { bus ->
-                    val lineName = bus.str("name").substringBefore("(").trim()
-                    val depObj = bus.obj("departure_stop")
-                    val arrObj = bus.obj("arrival_stop")
+                val buslinesArr = seg.obj("bus")?.arr("buslines")
+                val primaryBus = buslinesArr?.firstOrNull() as? JsonObject
+                if (primaryBus != null) {
+                    val coLinearNames = buslinesArr.mapNotNull { elem ->
+                        (elem as? JsonObject)?.str("name")?.substringBefore("(")?.trim()?.takeIf { it.isNotEmpty() }
+                    }.distinct().take(3)
+                    val lineName = coLinearNames.joinToString(" / ").ifEmpty {
+                        primaryBus.str("name").substringBefore("(").trim()
+                    }
+                    val depObj = primaryBus.obj("departure_stop")
+                    val arrObj = primaryBus.obj("arrival_stop")
                     val depStop = depObj?.str("name").orEmpty()
                     val arrStop = arrObj?.str("name").orEmpty()
                     val entrance = depObj?.obj("entrance")?.str("name").orEmpty()
                         .ifEmpty { seg.obj("entrance")?.str("name").orEmpty() }
                     val exit = arrObj?.obj("exit")?.str("name").orEmpty()
                         .ifEmpty { seg.obj("exit")?.str("name").orEmpty() }
-                    val viaNum = bus.str("via_num").toIntOrNull()?.plus(1) ?: 1
-                    val bDist = bus.str("distance").toDoubleOrNull()?.roundToInt() ?: 0
-                    val bDur = bus.obj("cost")?.str("duration")?.toDoubleOrNull()?.roundToInt() ?: 0
-                    poly.addAll(parsePolyline(extractPolylineString(bus)))
+                    val viaNum = primaryBus.str("via_num").toIntOrNull()?.plus(1) ?: 1
+                    val bDist = primaryBus.str("distance").toDoubleOrNull()?.roundToInt() ?: 0
+                    val bDur = primaryBus.obj("cost")?.str("duration")?.toDoubleOrNull()?.roundToInt() ?: 0
+                    poly.addAll(parsePolyline(extractPolylineString(primaryBus)))
                     if (lineName.isNotEmpty()) lineNames.add(lineName)
                     val depLabel = if (entrance.isNotEmpty()) "$depStop($entrance)" else depStop
                     val arrLabel = if (exit.isNotEmpty()) "$arrStop($exit)" else arrStop
@@ -528,7 +632,7 @@ class AmapWebServiceClient(
         )
     }
 
-    private fun buildSimulatedRoute(
+    internal fun buildSimulatedRoute(
         legId: String,
         legType: LegType,
         travelerId: String?,
@@ -537,7 +641,7 @@ class AmapWebServiceClient(
         toName: String,
         toPoint: LatLngPoint,
         mode: TransportMode,
-        city: String
+        city: String = "广州"
     ): ComputedLeg {
         val straightMeters = haversineMeters(fromPoint, toPoint)
         val detourFactor = when (mode) {
@@ -783,6 +887,26 @@ class AmapWebServiceClient(
     private fun JsonObject.arr(key: String): JsonArray? = this[key] as? JsonArray
 
     companion object {
+        private val QUOTA_ERROR_CODES = setOf("10003", "10004", "10019", "10020", "10021")
+
+        internal fun mapAmapErrorMessage(infocode: String, info: String): String {
+            val code = infocode.trim()
+            val detail = info.trim()
+            return when {
+                code == "10009" || detail.equals("USERKEY_PLAT_NOMATCH", ignoreCase = true) ->
+                    "高德 Key 平台不匹配，请填写「Web服务」类型 Key"
+                code == "10001" || detail.equals("INVALID_USER_KEY", ignoreCase = true) ->
+                    "高德 Web 服务 Key 无效，请检查拼写"
+                code in QUOTA_ERROR_CODES ->
+                    "高德接口配额或并发已超限，已降级离线估算"
+                else -> {
+                    val reason = listOf(detail, code).filter { it.isNotEmpty() }.joinToString("/")
+                        .ifEmpty { "网络或接口异常" }
+                    "高德实时算路失败（$reason），已降级离线估算"
+                }
+            }
+        }
+
         private val CITY_CODES: Map<String, String> = mapOf(
             "北京" to "010",
             "上海" to "021",

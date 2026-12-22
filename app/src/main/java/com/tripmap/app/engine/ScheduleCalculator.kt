@@ -162,12 +162,14 @@ object ScheduleCalculator {
     }
 
     fun formatMinuteOfDay(minuteOfDay: Int): String {
-        val normalized = ((minuteOfDay % 1440) + 1440) % 1440
+        val dayOffset = Math.floorDiv(minuteOfDay, 1440)
+        val normalized = Math.floorMod(minuteOfDay, 1440)
         val h = normalized / 60
         val m = normalized % 60
         val prefix = when {
-            minuteOfDay >= 1440 -> "+1天 "
-            minuteOfDay < 0 -> "前一天 "
+            dayOffset > 0 -> "+${dayOffset}天 "
+            dayOffset == -1 -> "前一天 "
+            dayOffset < -1 -> "前${-dayOffset}天 "
             else -> ""
         }
         return String.format(Locale.US, "%s%02d:%02d", prefix, h, m)

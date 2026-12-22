@@ -24,6 +24,8 @@ object TripShareCodec {
         encodeDefaults = true
     }
 
+    fun canEncode(trip: Trip): Boolean = trip.stops.isNotEmpty() && trip.travelers.isNotEmpty()
+
     fun encode(trip: Trip): String {
         val rawBytes = json.encodeToString(trip).toByteArray(Charsets.UTF_8)
         val baos = ByteArrayOutputStream()
