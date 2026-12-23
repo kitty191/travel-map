@@ -1,9 +1,11 @@
 package com.tripmap.app.ui.sheets
 
+import android.graphics.Bitmap
 import android.os.Build
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,6 +17,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -34,7 +37,10 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Place
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -52,11 +58,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
@@ -137,6 +146,10 @@ fun PoiPickerSheet(
         palette = palette,
         onDismiss = onDismiss
     ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
         if (isPickingMeetPoint && travelers.isNotEmpty() && onSelectMeetPoint != null) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
@@ -212,7 +225,7 @@ fun PoiPickerSheet(
                         .clip(RoundedCornerShape(12.dp))
                         .background(
                             if (meetAndDepartImmediately) palette.accentEmerald
-                            else palette.textPrimary.copy(alpha = 0.06f)
+                            else palette.textPrimary.copy(alpha = if (palette.isDark) 0.12f else 0.06f)
                         )
                         .clickable { meetAndDepartImmediately = true }
                         .padding(vertical = 8.dp),
@@ -222,7 +235,9 @@ fun PoiPickerSheet(
                         text = "仅碰头即走（0分钟）",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (meetAndDepartImmediately) Color.White else palette.textSecondary
+                        color = if (meetAndDepartImmediately) {
+                            if (palette.isDark) Color(0xFF0F172A) else Color.White
+                        } else palette.textSecondary
                     )
                 }
                 Box(
@@ -231,7 +246,7 @@ fun PoiPickerSheet(
                         .clip(RoundedCornerShape(12.dp))
                         .background(
                             if (!meetAndDepartImmediately) palette.accentBlue
-                            else palette.textPrimary.copy(alpha = 0.06f)
+                            else palette.textPrimary.copy(alpha = if (palette.isDark) 0.12f else 0.06f)
                         )
                         .clickable { meetAndDepartImmediately = false }
                         .padding(vertical = 8.dp),
@@ -241,7 +256,9 @@ fun PoiPickerSheet(
                         text = "在此游玩停留（1.5h）",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (!meetAndDepartImmediately) Color.White else palette.textSecondary
+                        color = if (!meetAndDepartImmediately) {
+                            if (palette.isDark) Color(0xFF0F172A) else Color.White
+                        } else palette.textSecondary
                     )
                 }
             }
@@ -274,7 +291,10 @@ fun PoiPickerSheet(
             }
         } else {
             LazyColumn(
-                modifier = Modifier.heightIn(max = 320.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .heightIn(max = 320.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(results, key = { it.id }) { place ->
@@ -324,6 +344,7 @@ fun PoiPickerSheet(
                     }
                 }
             }
+        }
         }
     }
 }
@@ -436,7 +457,7 @@ fun StopEditorSheet(
                             .clip(RoundedCornerShape(12.dp))
                             .background(
                                 if (active) palette.accentBlue
-                                else palette.textPrimary.copy(alpha = 0.06f)
+                                else palette.textPrimary.copy(alpha = if (palette.isDark) 0.12f else 0.06f)
                             )
                             .clickable { stayMinutes = mins }
                             .padding(horizontal = 10.dp, vertical = 6.dp)
@@ -445,7 +466,9 @@ fun StopEditorSheet(
                             text = label,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = if (active) Color.White else palette.textSecondary
+                            color = if (active) {
+                                if (palette.isDark) Color(0xFF0F172A) else Color.White
+                            } else palette.textSecondary
                         )
                     }
                 }
@@ -655,7 +678,8 @@ fun TravelerEditorSheet(
 
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 poiResults.take(10).forEach { place ->
-                    val isSelected = place.id == selectedOrigin?.id
+                    val isSelected = place.id == selectedOrigin?.id ||
+                        (place.point == selectedOrigin?.point && place.name == selectedOrigin?.name)
                     GlassInnerTile(
                         palette = palette,
                         cornerRadius = 14.dp,
@@ -846,9 +870,15 @@ fun LegDetailSheet(
 
 @Composable
 fun ShareTripSheet(
-    canExport: Boolean,
+    canExportMap: Boolean,
+    canExportCode: Boolean,
     shareCode: String,
+    mapPreviewBitmap: Bitmap?,
+    isGeneratingMap: Boolean,
     palette: GlassPalette,
+    onRegenerateMap: () -> Unit,
+    onShareMapImage: (Bitmap) -> Unit,
+    onSaveMapToGallery: (Bitmap) -> Unit,
     onCopyCode: (String) -> Unit,
     onImportCode: (String) -> Unit,
     onDismiss: () -> Unit
@@ -856,8 +886,8 @@ fun ShareTripSheet(
     var importText by rememberSaveable { mutableStateOf("") }
 
     GlassBottomModalSheet(
-        title = "无服务器分享行程",
-        subtitle = "复制口令发微信群，同行朋友粘贴即可完整导入",
+        title = "分享路线地图",
+        subtitle = "直接生成纯路线地图图片发给好友，对方无需下载软件",
         palette = palette,
         onDismiss = onDismiss
     ) {
@@ -865,63 +895,260 @@ fun ShareTripSheet(
             modifier = Modifier.verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            GlassInnerTile(
-                palette = palette,
-                cornerRadius = 16.dp,
-                accentHighlight = if (canExport) null else palette.accentRose,
-                modifier = Modifier.fillMaxWidth()
+            // Section 1 (Primary): Direct Route Map Image (NO timestamps, NO app required for friends!)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (canExport) shareCode else "请先添加至少 1 位成员与 1 个景点后再分享",
-                    fontSize = if (canExport) 11.5.sp else 12.5.sp,
-                    fontWeight = if (canExport) FontWeight.Normal else FontWeight.SemiBold,
-                    color = if (canExport) palette.textSecondary else palette.accentRose,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(12.dp)
+                    text = "纯路线地图预览（不含时间）",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.textPrimary
                 )
+                if (canExportMap && !isGeneratingMap) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.accentBlue.copy(alpha = 0.10f))
+                            .clickable { onRegenerateMap() }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "重新生成",
+                            tint = palette.accentBlue,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = "重新生成",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.accentBlue
+                        )
+                    }
+                }
             }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(
-                        if (canExport) Brush.horizontalGradient(listOf(Color(0xFF059669), Color(0xFF10B981)))
-                        else Brush.horizontalGradient(listOf(Color(0xFF94A3B8), Color(0xFF94A3B8)))
-                    )
-                    .clickable(enabled = canExport) { onCopyCode(shareCode) }
-                    .padding(vertical = 13.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Icon(TripIcons.ContentCopy, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+
+            if (!canExportMap) {
+                GlassInnerTile(
+                    palette = palette,
+                    cornerRadius = 16.dp,
+                    accentHighlight = palette.accentRose,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     Text(
-                        text = if (canExport) "一键复制行程码发微信" else "补齐成员与景点后可复制",
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold
+                        text = "请先设置出发起点或添加途经点后，即可生成路线地图图片",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.accentRose,
+                        modifier = Modifier.padding(14.dp)
                     )
+                }
+            } else {
+                val previewShape = RoundedCornerShape(18.dp)
+                val previewAspect = mapPreviewBitmap?.let { bmp ->
+                    if (bmp.height > 0) (bmp.width.toFloat() / bmp.height.toFloat()).coerceIn(0.65f, 1.5f)
+                    else 3f / 4f
+                } ?: (3f / 4f)
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .heightIn(max = 300.dp)
+                            .aspectRatio(previewAspect, matchHeightConstraintsFirst = previewAspect <= 1f)
+                            .clip(previewShape)
+                            .background(if (palette.isDark) Color(0xFF0B1322) else Color(0xFFEAF0F6))
+                            .border(0.9.dp, palette.innerTileBorder, previewShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        when {
+                            isGeneratingMap -> {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.padding(16.dp)
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(28.dp),
+                                        strokeWidth = 2.6.dp,
+                                        color = palette.accentBlue
+                                    )
+                                    Text(
+                                        text = "正在生成高清路线地图...",
+                                        fontSize = 12.sp,
+                                        color = palette.textSecondary
+                                    )
+                                }
+                            }
+                            mapPreviewBitmap != null -> {
+                                Image(
+                                    bitmap = mapPreviewBitmap.asImageBitmap(),
+                                    contentDescription = "路线规划地图预览",
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .fillMaxHeight()
+                                )
+                            }
+                            else -> {
+                                Text(
+                                    text = "点击「重新生成」制作路线图",
+                                    fontSize = 12.sp,
+                                    color = palette.textMuted
+                                )
+                            }
+                        }
+                    }
+                }
+
+                val readyBitmap = mapPreviewBitmap
+                val canShareImage = readyBitmap != null && !isGeneratingMap
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1.25f)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(
+                                if (canShareImage) Brush.horizontalGradient(listOf(Color(0xFF059669), Color(0xFF10B981)))
+                                else Brush.horizontalGradient(listOf(Color(0xFF94A3B8), Color(0xFF94A3B8)))
+                            )
+                            .clickable(enabled = canShareImage) {
+                                readyBitmap?.let(onShareMapImage)
+                            }
+                            .padding(vertical = 13.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Share,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "直接发给好友",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(
+                                if (canShareImage) Brush.horizontalGradient(listOf(Color(0xFF2563EB), Color(0xFF0EA5E9)))
+                                else Brush.horizontalGradient(listOf(Color(0xFF94A3B8), Color(0xFF94A3B8)))
+                            )
+                            .clickable(enabled = canShareImage) {
+                                readyBitmap?.let(onSaveMapToGallery)
+                            }
+                            .padding(vertical = 13.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "保存到相册",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp
+                        )
+                    }
                 }
             }
 
             HorizontalDivider(color = palette.divider)
 
+            // Section 2 (Secondary): Optional TRIP1:// share code for friends who also use TripMap
+            Text(
+                text = "同行好友也装了 TripMap？可互传协作行程码：",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.textSecondary
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                GlassInnerTile(
+                    palette = palette,
+                    cornerRadius = 14.dp,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = if (canExportCode) shareCode else "补齐成员与景点后可导出行程码",
+                        fontSize = 11.sp,
+                        color = palette.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(
+                            if (canExportCode) palette.accentBlue.copy(alpha = 0.14f)
+                            else palette.textPrimary.copy(alpha = 0.06f)
+                        )
+                        .clickable(enabled = canExportCode) { onCopyCode(shareCode) }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = TripIcons.ContentCopy,
+                            contentDescription = null,
+                            tint = if (canExportCode) palette.accentBlue else palette.textMuted,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "复制口令",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (canExportCode) palette.accentBlue else palette.textMuted
+                        )
+                    }
+                }
+            }
+
             GlassPillInput(
                 value = importText,
                 onValueChange = { importText = it },
-                placeholder = "或粘贴朋友发来的 TRIP1://... 行程码",
+                placeholder = "或粘贴朋友发来的 TRIP1://... 行程码导入",
                 palette = palette,
                 singleLine = false
             )
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Brush.horizontalGradient(listOf(Color(0xFF2563EB), Color(0xFF0EA5E9))))
-                    .clickable { onImportCode(importText) }
-                    .padding(vertical = 13.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text("导入此行程", color = Color.White, fontWeight = FontWeight.Bold)
+            if (importText.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(palette.accentBlue)
+                        .clickable { onImportCode(importText) }
+                        .padding(vertical = 11.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("导入此行程", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                }
             }
         }
     }
@@ -931,6 +1158,7 @@ fun ShareTripSheet(
 fun TripSwitcherSheet(
     trips: List<Trip>,
     activeTripId: String,
+    activeCity: String = "广州",
     palette: GlassPalette,
     onSelect: (String) -> Unit,
     onRename: (String, String, String) -> Unit,
@@ -939,7 +1167,7 @@ fun TripSwitcherSheet(
     onDismiss: () -> Unit
 ) {
     var newTitle by rememberSaveable { mutableStateOf("") }
-    var newCity by rememberSaveable { mutableStateOf("广州") }
+    var newCity by rememberSaveable(activeCity) { mutableStateOf(activeCity.ifBlank { "广州" }) }
     var editingTripId by rememberSaveable { mutableStateOf<String?>(null) }
     var editTitle by rememberSaveable { mutableStateOf("") }
     var editCity by rememberSaveable { mutableStateOf("") }
@@ -1009,6 +1237,7 @@ fun TripSwitcherSheet(
                     onValueChange = { newCity = it },
                     placeholder = "城市",
                     palette = palette,
+                    showClearButton = false,
                     modifier = Modifier.weight(0.75f)
                 )
             }
@@ -1064,12 +1293,13 @@ private fun SwipeableTripRow(
     val shape = RoundedCornerShape(16.dp)
     val revealProgress = (-offsetX.value / revealPx).coerceIn(0f, 1f)
 
-    // IntrinsicSize.Min lets the standalone Delete pill match the card height with a crisp 10dp gap
-    // (zero red background behind the card's rounded corners -> zero visual sticking / "粘连"!).
+    // IntrinsicSize.Min lets the standalone Delete pill match the card height with a crisp 10dp gap,
+    // and clipToBounds() keeps horizontal drag & overshoot strictly inside the modal's content padding.
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(IntrinsicSize.Min)
+            .clipToBounds()
     ) {
         if (!isEditing && revealProgress > 0.02f) {
             Box(
@@ -1127,24 +1357,29 @@ private fun SwipeableTripRow(
                 )
                 .then(
                     if (!isEditing) {
-                        Modifier.pointerInput(trip.id, revealPx) {
+                        Modifier.pointerInput(trip.id, revealPx, isRevealed) {
+                            var dragOffset = 0f
                             detectHorizontalDragGestures(
+                                onDragStart = {
+                                    dragOffset = offsetX.value
+                                },
                                 onDragEnd = {
-                                    val shouldOpen = offsetX.value < -revealPx * 0.36f
+                                    val shouldOpen = dragOffset < -revealPx * 0.36f
                                     if (shouldOpen != isRevealed) {
                                         if (shouldOpen) {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         }
                                         onRevealChange(shouldOpen)
-                                    }
-                                    coroutineScope.launch {
-                                        offsetX.animateTo(
-                                            targetValue = if (shouldOpen) -revealPx else 0f,
-                                            animationSpec = spring(
-                                                dampingRatio = 0.78f,
-                                                stiffness = Spring.StiffnessMedium
+                                    } else {
+                                        coroutineScope.launch {
+                                            offsetX.animateTo(
+                                                targetValue = if (shouldOpen) -revealPx else 0f,
+                                                animationSpec = spring(
+                                                    dampingRatio = 0.78f,
+                                                    stiffness = Spring.StiffnessMedium
+                                                )
                                             )
-                                        )
+                                        }
                                     }
                                 },
                                 onDragCancel = {
@@ -1154,8 +1389,9 @@ private fun SwipeableTripRow(
                                 },
                                 onHorizontalDrag = { change, dragAmount ->
                                     change.consume()
-                                    val next = (offsetX.value + dragAmount).coerceIn(-revealPx * 1.15f, 0f)
-                                    coroutineScope.launch { offsetX.snapTo(next) }
+                                    dragOffset = (dragOffset + dragAmount).coerceIn(-revealPx * 1.15f, 0f)
+                                    val snapped = dragOffset
+                                    coroutineScope.launch { offsetX.snapTo(snapped) }
                                 }
                             )
                         }
@@ -1191,6 +1427,7 @@ private fun SwipeableTripRow(
                             onValueChange = onEditCityChange,
                             placeholder = "城市",
                             palette = palette,
+                            showClearButton = false,
                             modifier = Modifier.weight(0.75f)
                         )
                     }
@@ -1221,17 +1458,24 @@ private fun SwipeableTripRow(
                         )
                     }
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Edit,
-                            contentDescription = "重命名行程",
-                            tint = palette.textMuted,
+                        Box(
                             modifier = Modifier
-                                .size(18.dp)
-                                .clickable { onStartEdit() }
-                        )
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(palette.textPrimary.copy(alpha = 0.06f))
+                                .clickable { onStartEdit() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Edit,
+                                contentDescription = "重命名行程",
+                                tint = palette.textSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                         if (isCurrent) {
                             Icon(
                                 imageVector = Icons.Rounded.Check,
@@ -1254,6 +1498,7 @@ fun SettingsSheet(
     hasBuildWebKey: Boolean,
     forceDemoRouting: Boolean,
     forceDemoMap: Boolean,
+    isDarkMap: Boolean,
     isAmapAppInstalled: Boolean,
     signingSha1: String,
     palette: GlassPalette,
@@ -1261,13 +1506,15 @@ fun SettingsSheet(
     onSaveWebKey: (String) -> Unit,
     onToggleDemoRouting: () -> Unit,
     onToggleDemoMap: () -> Unit,
+    onToggleDarkMap: () -> Unit,
     onDismiss: () -> Unit
 ) {
     var keyInput by rememberSaveable(customWebKey) { mutableStateOf(customWebKey) }
     val agslActive = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+    val themeOptions = remember { listOf("日间浅色", "夜间深色") }
 
     GlassBottomModalSheet(
-        title = "高德 Key 与材质引擎",
+        title = "外观主题与高德设置",
         subtitle = if (agslActive) "Android ${Build.VERSION.RELEASE} · 高帧原生底图 + 轻透磨砂材质" else "兼容磨砂模式",
         palette = palette,
         onDismiss = onDismiss
@@ -1276,6 +1523,41 @@ fun SettingsSheet(
             modifier = Modifier.verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "地图与界面主题",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.textPrimary
+                )
+                GlassSegmentedLens(
+                    options = themeOptions,
+                    selectedIndex = if (isDarkMap) 1 else 0,
+                    onSelect = { idx ->
+                        val wantDark = idx == 1
+                        if (wantDark != isDarkMap) onToggleDarkMap()
+                    },
+                    modifier = Modifier.width(164.dp),
+                    height = 32.dp,
+                    cornerRadius = 16.dp,
+                    activeTint = palette.accentBlue,
+                    isDark = palette.isDark
+                ) { label, selected ->
+                    Text(
+                        text = label,
+                        fontSize = 11.5.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        color = if (selected) {
+                            if (palette.isDark) Color(0xFF0F172A) else Color.White
+                        } else palette.textSecondary
+                    )
+                }
+            }
+
             GlassInnerTile(palette = palette, cornerRadius = 16.dp, modifier = Modifier.fillMaxWidth()) {
                 Column(
                     modifier = Modifier.padding(14.dp),
@@ -1390,7 +1672,7 @@ fun CreateTripPromptSheet(
 
     GlassBottomModalSheet(
         title = "创建新的旅行规划",
-        subtitle = "填写行程名称与目的地城市，开始添加同行人与汇合地点",
+        subtitle = "填写行程名称与目的地城市，先设出发起点再规划路线",
         palette = palette,
         canDismiss = canDismiss,
         onDismiss = onDismiss
@@ -1418,7 +1700,7 @@ fun CreateTripPromptSheet(
                             .clip(RoundedCornerShape(12.dp))
                             .background(
                                 if (selected) palette.accentBlue
-                                else palette.textPrimary.copy(alpha = 0.06f)
+                                else palette.textPrimary.copy(alpha = if (palette.isDark) 0.12f else 0.06f)
                             )
                             .clickable { city = presetCity }
                             .padding(horizontal = 12.dp, vertical = 7.dp)
@@ -1427,7 +1709,9 @@ fun CreateTripPromptSheet(
                             text = presetCity,
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = if (selected) Color.White else palette.textSecondary
+                            color = if (selected) {
+                                if (palette.isDark) Color(0xFF0F172A) else Color.White
+                            } else palette.textSecondary
                         )
                     }
                 }

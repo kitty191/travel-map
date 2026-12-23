@@ -1,10 +1,13 @@
 package com.tripmap.app.ui.map
 
+import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.opengl.GLSurfaceView
+import android.os.SystemClock
 import android.view.MotionEvent
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -60,6 +63,16 @@ import com.tripmap.app.engine.TripScheduleResult
 import com.tripmap.app.model.ComputedLeg
 import com.tripmap.app.model.LatLngPoint
 import com.tripmap.app.model.Trip
+import com.tripmap.app.navigation.TripMapImageExporter
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.resume
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -67,8 +80,106 @@ import kotlin.math.max
 import kotlin.math.sin
 
 /**
+ * Captures a clean, zero-timestamp high-resolution route map image from the active AMap MapView
+ * (falling back cleanly to the vector map renderer in offline demo mode).
+ * Serialized with [Mutex] so overlapping/cancelled requests never interleave map overlays or camera
+ * restore, and performs heavy Bitmap compositing off the Main thread.
+ */
+class MapSnapshotController {
+    private val captureMutex = Mutex()
+    internal var captureHandler: (suspend (Trip, Map<String, ComputedLeg>, Boolean) -> Bitmap?)? = null
+
+    suspend fun captureCleanRouteMap(
+        trip: Trip,
+        legsById: Map<String, ComputedLeg>,
+        isDarkMap: Boolean
+    ): Bitmap {
+        val raw = captureMutex.withLock {
+            runCatching {
+                captureHandler?.invoke(trip, legsById, isDarkMap)
+            }.getOrNull()
+        }
+        return withContext(Dispatchers.Default) {
+            val sourceBitmap = raw ?: TripMapImageExporter.renderFallbackVectorMap(
+                trip = trip,
+                legsById = legsById,
+                isDarkMap = isDarkMap
+            )
+            TripMapImageExporter.composeShareableMapPoster(
+                rawMapBitmap = sourceBitmap,
+                trip = trip,
+                isDarkMap = isDarkMap
+            )
+        }
+    }
+}
+
+private class AmapRenderModeController(private val mapView: MapView) {
+    private var activeMap: AMap? = null
+    private var isContinuousRender: Boolean = false
+    private var isDestroyed: Boolean = false
+    private var idleDeadlineMs: Long = 0L
+
+    private val restoreIdleRunnable = Runnable {
+        if (!isDestroyed && isContinuousRender) {
+            isContinuousRender = false
+            idleDeadlineMs = 0L
+            runCatching { activeMap?.setRenderMode(GLSurfaceView.RENDERMODE_WHEN_DIRTY) }
+        }
+    }
+
+    fun attach(aMap: AMap) {
+        activeMap = aMap
+        isDestroyed = false
+        idleDeadlineMs = 0L
+    }
+
+    fun boostRenderMode() {
+        if (isDestroyed) return
+        mapView.removeCallbacks(restoreIdleRunnable)
+        idleDeadlineMs = 0L
+        if (!isContinuousRender) {
+            isContinuousRender = true
+            // Bypass AMap SDK's internal 40fps / 16ms Handler sleep loop in RENDERMODE_WHEN_DIRTY
+            // so GLSurfaceView renders directly locked to native display VSync (60-120fps).
+            runCatching { activeMap?.setRenderMode(GLSurfaceView.RENDERMODE_CONTINUOUSLY) }
+        }
+    }
+
+    fun scheduleIdleRenderMode(delayMs: Long = 800L) {
+        if (isDestroyed) return
+        val now = SystemClock.uptimeMillis()
+        val requestedDeadline = now + delayMs
+        // Never shorten an already-scheduled longer window (e.g. 1600ms theme switch followed by 900ms overlay redraw)
+        val effectiveDeadline = maxOf(idleDeadlineMs, requestedDeadline)
+        val effectiveDelay = (effectiveDeadline - now).coerceAtLeast(delayMs)
+        idleDeadlineMs = effectiveDeadline
+        mapView.removeCallbacks(restoreIdleRunnable)
+        mapView.postDelayed(restoreIdleRunnable, effectiveDelay)
+    }
+
+    fun restoreIdleImmediately() {
+        mapView.removeCallbacks(restoreIdleRunnable)
+        idleDeadlineMs = 0L
+        if (isContinuousRender) {
+            isContinuousRender = false
+            runCatching { activeMap?.setRenderMode(GLSurfaceView.RENDERMODE_WHEN_DIRTY) }
+        }
+    }
+
+    fun markDestroyed() {
+        isDestroyed = true
+        restoreIdleImmediately()
+        activeMap = null
+    }
+}
+
+@Composable
+fun rememberMapSnapshotController(): MapSnapshotController = remember { MapSnapshotController() }
+
+/**
  * Commercial-grade Dual Map Canvas:
- * - Real AMap TextureMapView (Daylight/Night mode, 3D buildings, cached custom retina glass pins)
+ * - Real AMap MapView (60-120Hz VSync rendering, Daylight/Night mode, cached custom retina glass pins)
  *   automatically activates once AMAP_ANDROID_KEY is set in local.properties.
  * - Stylized Cartographic Vector Canvas (Daylight & Luminous Midnight themes) with Guangzhou waterways
  *   for Guangzhou trips and clean generic cartographic grid for other cities.
@@ -84,6 +195,7 @@ fun TripMapCanvas(
     forceDemoCanvas: Boolean,
     recenterNonce: Int,
     bottomSheetFraction: Float,
+    snapshotController: MapSnapshotController? = null,
     onMapCameraMoving: () -> Unit = {},
     onMapCameraMoved: () -> Unit,
     onMarkerTapped: (travelerId: String?) -> Unit,
@@ -101,12 +213,17 @@ fun TripMapCanvas(
             isDarkMap = isDarkMap,
             recenterNonce = recenterNonce,
             bottomSheetFraction = bottomSheetFraction,
+            snapshotController = snapshotController,
             onMapCameraMoving = onMapCameraMoving,
             onMapCameraMoved = onMapCameraMoved,
             onMarkerTapped = onMarkerTapped,
             modifier = modifier
         )
     } else {
+        DisposableEffect(snapshotController) {
+            snapshotController?.captureHandler = null
+            onDispose { snapshotController?.captureHandler = null }
+        }
         CartographicDemoMapCanvas(
             trip = trip,
             legsById = legsById,
@@ -133,6 +250,7 @@ private fun RealAmapTextureLayer(
     isDarkMap: Boolean,
     recenterNonce: Int,
     bottomSheetFraction: Float,
+    snapshotController: MapSnapshotController?,
     onMapCameraMoving: () -> Unit,
     onMapCameraMoved: () -> Unit,
     onMarkerTapped: (travelerId: String?) -> Unit,
@@ -143,10 +261,17 @@ private fun RealAmapTextureLayer(
     // Native GLSurfaceView-backed MapView runs on a dedicated SurfaceFlinger hardware layer
     // (zero TextureView frame copy / HWUI RenderThread lock contention during pan/zoom).
     val mapView = remember { MapView(context) }
+    val renderModeController = remember(mapView) { AmapRenderModeController(mapView) }
     var aMapRef by remember { mutableStateOf<AMap?>(null) }
     val latestOnMapCameraMoving by rememberUpdatedState(onMapCameraMoving)
     val latestOnMapCameraMoved by rememberUpdatedState(onMapCameraMoved)
     val latestOnMarkerTapped by rememberUpdatedState(onMarkerTapped)
+    val latestTrip by rememberUpdatedState(trip)
+    val latestLegsById by rememberUpdatedState(legsById)
+    val latestSchedule by rememberUpdatedState(schedule)
+    val latestSelectedTravelerId by rememberUpdatedState(selectedTravelerId)
+    val latestSelectedLegId by rememberUpdatedState(selectedLegId)
+    val latestIsDarkMap by rememberUpdatedState(isDarkMap)
 
     // Cache generated retina marker icons so overlay updates don't churn ARGB_8888 Bitmaps
     val markerIconCache = remember {
@@ -159,48 +284,21 @@ private fun RealAmapTextureLayer(
 
     DisposableEffect(lifecycleOwner, mapView) {
         var isDestroyed = false
-        var isContinuousRender = false
-        var activeMap: AMap? = null
         val postTileRefresh220 = Runnable {
             if (!isDestroyed) latestOnMapCameraMoved()
         }
         val postTileRefresh600 = Runnable {
             if (!isDestroyed) latestOnMapCameraMoved()
         }
-        val restoreIdleRenderMode = Runnable {
-            if (!isDestroyed && isContinuousRender) {
-                isContinuousRender = false
-                runCatching { activeMap?.setRenderMode(GLSurfaceView.RENDERMODE_WHEN_DIRTY) }
-            }
-        }
-        fun boostRenderMode() {
-            if (isDestroyed) return
-            mapView.removeCallbacks(restoreIdleRenderMode)
-            if (!isContinuousRender) {
-                isContinuousRender = true
-                // Bypass AMap SDK's internal 40fps / 16ms Handler sleep loop in RENDERMODE_WHEN_DIRTY
-                // so GLSurfaceView renders directly locked to native display VSync (60-120fps).
-                runCatching { activeMap?.setRenderMode(GLSurfaceView.RENDERMODE_CONTINUOUSLY) }
-            }
-        }
-        fun scheduleIdleRenderMode(delayMs: Long = 800L) {
-            if (isDestroyed) return
-            mapView.removeCallbacks(restoreIdleRenderMode)
-            mapView.postDelayed(restoreIdleRenderMode, delayMs)
-        }
         fun clearPendingCallbacks() {
             mapView.removeCallbacks(postTileRefresh220)
             mapView.removeCallbacks(postTileRefresh600)
-            mapView.removeCallbacks(restoreIdleRenderMode)
         }
         fun safeDestroy() {
             if (!isDestroyed) {
                 isDestroyed = true
                 clearPendingCallbacks()
-                if (isContinuousRender) {
-                    isContinuousRender = false
-                    runCatching { activeMap?.setRenderMode(GLSurfaceView.RENDERMODE_WHEN_DIRTY) }
-                }
+                renderModeController.markDestroyed()
                 runCatching { mapView.onPause() }
                 runCatching { mapView.onDestroy() }
             }
@@ -208,7 +306,7 @@ private fun RealAmapTextureLayer(
 
         mapView.onCreate(null)
         val aMap = mapView.map
-        activeMap = aMap
+        renderModeController.attach(aMap)
         aMapRef = aMap
         runCatching { aMap.setRenderFps(40) }
         aMap.showBuildings(false)
@@ -223,15 +321,25 @@ private fun RealAmapTextureLayer(
             when (event?.actionMasked) {
                 MotionEvent.ACTION_DOWN,
                 MotionEvent.ACTION_POINTER_DOWN,
-                MotionEvent.ACTION_MOVE -> boostRenderMode()
+                MotionEvent.ACTION_MOVE -> renderModeController.boostRenderMode()
                 MotionEvent.ACTION_UP,
-                MotionEvent.ACTION_CANCEL -> scheduleIdleRenderMode(900L)
+                MotionEvent.ACTION_CANCEL -> renderModeController.scheduleIdleRenderMode(900L)
             }
         }
+        fun applyMapTheme(aMap: AMap, dark: Boolean) {
+            renderModeController.boostRenderMode()
+            val targetType = if (dark) AMap.MAP_TYPE_NIGHT else AMap.MAP_TYPE_NORMAL
+            if (aMap.mapType != targetType) {
+                aMap.mapType = targetType
+            }
+            // Keep GLSurfaceView running continuously long enough for AMap's GLMapEngine to load
+            // the new style assets and redraw vector tiles cleanly without freezing mid-transition.
+            renderModeController.scheduleIdleRenderMode(1600L)
+        }
+
         aMap.setOnMapLoadedListener {
             if (!isDestroyed) {
-                boostRenderMode()
-                scheduleIdleRenderMode(900L)
+                applyMapTheme(aMap, latestIsDarkMap)
                 latestOnMapCameraMoved()
             }
         }
@@ -239,14 +347,14 @@ private fun RealAmapTextureLayer(
             override fun onCameraChange(position: CameraPosition?) {
                 mapView.removeCallbacks(postTileRefresh220)
                 mapView.removeCallbacks(postTileRefresh600)
-                boostRenderMode()
+                renderModeController.boostRenderMode()
                 if (!isDestroyed) latestOnMapCameraMoving()
             }
 
             override fun onCameraChangeFinish(position: CameraPosition?) {
                 mapView.removeCallbacks(postTileRefresh220)
                 mapView.removeCallbacks(postTileRefresh600)
-                scheduleIdleRenderMode(800L)
+                renderModeController.scheduleIdleRenderMode(800L)
                 if (!isDestroyed) {
                     latestOnMapCameraMoved()
                     mapView.postDelayed(postTileRefresh220, 220L)
@@ -270,10 +378,7 @@ private fun RealAmapTextureLayer(
                 Lifecycle.Event.ON_RESUME -> runCatching { mapView.onResume() }
                 Lifecycle.Event.ON_PAUSE -> {
                     clearPendingCallbacks()
-                    if (isContinuousRender) {
-                        isContinuousRender = false
-                        runCatching { activeMap?.setRenderMode(GLSurfaceView.RENDERMODE_WHEN_DIRTY) }
-                    }
+                    renderModeController.restoreIdleImmediately()
                     runCatching { mapView.onPause() }
                 }
                 Lifecycle.Event.ON_DESTROY -> safeDestroy()
@@ -291,128 +396,153 @@ private fun RealAmapTextureLayer(
 
     LaunchedEffect(isDarkMap, aMapRef) {
         val aMap = aMapRef ?: return@LaunchedEffect
+        renderModeController.boostRenderMode()
         aMap.mapType = if (isDarkMap) AMap.MAP_TYPE_NIGHT else AMap.MAP_TYPE_NORMAL
+        renderModeController.scheduleIdleRenderMode(1600L)
         onMapCameraMoved()
     }
 
     // Effect 1: Draw markers & polylines (does NOT depend on bottomSheetFraction or recenterNonce!)
     LaunchedEffect(trip, legsById, schedule, selectedTravelerId, selectedLegId, isDarkMap, aMapRef) {
         val aMap = aMapRef ?: return@LaunchedEffect
-        aMap.clear()
-
-        val hasFocus = selectedTravelerId != null || selectedLegId != null
-
-        // Traveler approach routes (dashed colored polylines + cached custom avatar pins)
-        trip.travelers.forEach { traveler ->
-            val firstStop = trip.stops.firstOrNull()
-            val legKey = firstStop?.let { trip.approachLegKey(traveler.id, it.id) }
-            val leg = legKey?.let { legsById[it] }
-            val focused = !hasFocus || selectedTravelerId == traveler.id || selectedLegId == legKey
-            val alpha = if (focused) 0xFF else 0x42
-            val argb = (alpha shl 24) or (traveler.colorHex.toInt() and 0x00FFFFFF)
-
-            val pts = leg?.polyline?.map { LatLng(it.lat, it.lng) }
-                ?: listOfNotNull(
-                    LatLng(traveler.origin.point.lat, traveler.origin.point.lng),
-                    firstStop?.let { LatLng(it.point.lat, it.point.lng) }
-                )
-
-            if (pts.size >= 2) {
-                aMap.addPolyline(
-                    PolylineOptions()
-                        .addAll(pts)
-                        .width(if (focused) 13f else 7f)
-                        .color(argb)
-                        .setDottedLine(true)
-                        .setDottedLineType(PolylineOptions.DOTTEDLINE_TYPE_CIRCLE)
-                )
-            }
-
-            val originLatLng = LatLng(traveler.origin.point.lat, traveler.origin.point.lng)
-            val caption = "${traveler.name}·${traveler.origin.name}"
-            val iconCacheKey = "t:${traveler.name.take(1)}|$caption|${traveler.colorHex}|$focused|$isDarkMap"
-            val icon = markerIconCache.getOrPut(iconCacheKey) {
-                MapMarkerBitmapFactory.createTravelerMarker(
-                    context = context,
-                    initial = traveler.name,
-                    caption = caption,
-                    colorArgb = (0xFF shl 24) or (traveler.colorHex.toInt() and 0x00FFFFFF),
-                    isFocused = focused,
-                    isDark = isDarkMap
-                )
-            }
-            val marker = aMap.addMarker(
-                MarkerOptions()
-                    .position(originLatLng)
-                    .anchor(0.5f, 0.80f)
-                    .icon(icon)
-            )
-            marker?.`object` = "trav:${traveler.id}"
-        }
-
-        // Shared multi-waypoint routes (glowing solid cobalt/cyan ribbon)
-        for (i in 0 until trip.stops.lastIndex) {
-            val from = trip.stops[i]
-            val to = trip.stops[i + 1]
-            val key = trip.sharedLegKey(from.id, to.id)
-            val leg = legsById[key]
-            val focused = !hasFocus || selectedLegId == key
-            val alpha = if (focused) 0xFF else 0x44
-            val baseRgb = if (isDarkMap) 0x0038BDF8 else 0x002563EB
-            val primaryColor = (alpha shl 24) or baseRgb
-
-            val pts = leg?.polyline?.map { LatLng(it.lat, it.lng) }
-                ?: listOf(LatLng(from.point.lat, from.point.lng), LatLng(to.point.lat, to.point.lng))
-
-            if (pts.size >= 2) {
-                if (focused) {
-                    aMap.addPolyline(
-                        PolylineOptions()
-                            .addAll(pts)
-                            .width(24f)
-                            .color(
-                                if (isDarkMap) AndroidColor.argb(120, 56, 189, 248)
-                                else AndroidColor.argb(220, 255, 255, 255)
-                            )
-                    )
-                }
-                aMap.addPolyline(
-                    PolylineOptions()
-                        .addAll(pts)
-                        .width(if (focused) 14f else 8f)
-                        .color(primaryColor)
-                )
-            }
-        }
-
-        // Custom glass pill stop markers
-        schedule.stopSchedules.forEach { stopSched ->
-            val latLng = LatLng(stopSched.stop.point.lat, stopSched.stop.point.lng)
-            val eta = if (schedule.hasPendingLegs && stopSched.index > 0 && stopSched.incomingLeg == null) {
-                "--:--"
-            } else {
-                ScheduleCalculator.formatMinuteOfDay(stopSched.arriveMinute)
-            }
-            val isMeet = stopSched.index == 0
-            val iconCacheKey = "s:${stopSched.index + 1}|${stopSched.stop.name}|$eta|$isMeet|$isDarkMap"
-            val icon = markerIconCache.getOrPut(iconCacheKey) {
-                MapMarkerBitmapFactory.createStopMarker(
-                    context = context,
-                    orderNumber = stopSched.index + 1,
-                    name = stopSched.stop.name,
-                    etaText = eta,
-                    isMeetPoint = isMeet,
-                    isDark = isDarkMap
-                )
-            }
-            aMap.addMarker(
-                MarkerOptions()
-                    .position(latLng)
-                    .anchor(0.5f, 0.94f)
-                    .icon(icon)
-            )
-        }
+        renderModeController.boostRenderMode()
+        renderAmapOverlays(
+            context = context,
+            aMap = aMap,
+            markerIconCache = markerIconCache,
+            trip = trip,
+            legsById = legsById,
+            schedule = schedule,
+            selectedTravelerId = selectedTravelerId,
+            selectedLegId = selectedLegId,
+            isDarkMap = isDarkMap,
+            showEtaOnStops = true
+        )
+        renderModeController.scheduleIdleRenderMode(900L)
         onMapCameraMoved()
+    }
+
+    // Register clean zero-timestamp snapshot capture handler for ShareTripSheet
+    DisposableEffect(snapshotController, mapView, aMapRef) {
+        snapshotController?.captureHandler = handler@{ captureTrip, captureLegs, captureDark ->
+            withContext(Dispatchers.Main) {
+                val aMap = aMapRef ?: return@withContext null
+                val viewW = mapView.width
+                val viewH = mapView.height
+                if (viewW <= 0 || viewH <= 0) return@withContext null
+
+                val prevCamera = aMap.cameraPosition
+                val prevMapType = aMap.mapType
+                try {
+                    val targetMapType = if (captureDark) AMap.MAP_TYPE_NIGHT else AMap.MAP_TYPE_NORMAL
+                    if (aMap.mapType != targetMapType) {
+                        aMap.mapType = targetMapType
+                    }
+                    // Redraw clean route markers with ZERO timestamps and full-route focus
+                    renderAmapOverlays(
+                        context = context,
+                        aMap = aMap,
+                        markerIconCache = markerIconCache,
+                        trip = captureTrip,
+                        legsById = captureLegs,
+                        schedule = ScheduleCalculator.calculate(captureTrip, captureLegs),
+                        selectedTravelerId = null,
+                        selectedLegId = null,
+                        isDarkMap = captureDark,
+                        showEtaOnStops = false
+                    )
+
+                    val exportPoints = buildList<LatLng> {
+                        captureTrip.travelers.forEach { add(LatLng(it.origin.point.lat, it.origin.point.lng)) }
+                        captureTrip.stops.forEach { add(LatLng(it.point.lat, it.point.lng)) }
+                        captureLegs.values.forEach { leg ->
+                            leg.polyline.forEach { add(LatLng(it.lat, it.lng)) }
+                        }
+                    }
+
+                    renderModeController.boostRenderMode()
+                    if (exportPoints.size == 1) {
+                        aMap.moveCamera(CameraUpdateFactory.newLatLngZoom(exportPoints.first(), 14.5f))
+                    } else if (exportPoints.size >= 2) {
+                        val boundsBuilder = LatLngBounds.Builder()
+                        exportPoints.forEach { boundsBuilder.include(it) }
+                        // Frame routes strictly inside the centered poster crop window (3:4 portrait or
+                        // 4:3 landscape on wide/foldable screens), leaving clean margins for header & legend.
+                        val cropW = minOf(viewW, (viewH * 4f / 3f).toInt())
+                        val cropH = minOf(viewH, (cropW * 4f / 3f).toInt())
+                        val cropLeft = ((viewW - cropW) / 2).coerceAtLeast(0)
+                        val cropTop = ((viewH - cropH) / 2).coerceAtLeast(0)
+                        val cropBottom = (viewH - cropTop - cropH).coerceAtLeast(0)
+                        val sidePad = (cropLeft + (cropW * 0.13f).toInt()).coerceIn(48, (viewW * 0.42f).toInt())
+                        val topPad = (cropTop + (cropH * 0.19f).toInt()).coerceIn(80, (viewH * 0.42f).toInt())
+                        val bottomPad = (cropBottom + (cropH * 0.27f).toInt()).coerceIn(100, (viewH * 0.45f).toInt())
+                        runCatching {
+                            aMap.moveCamera(
+                                CameraUpdateFactory.newLatLngBoundsRect(
+                                    boundsBuilder.build(),
+                                    sidePad,
+                                    sidePad,
+                                    topPad,
+                                    bottomPad
+                                )
+                            )
+                        }
+                    }
+
+                    // Give GLSurfaceView time to render the newly framed tiles & zero-time pins
+                    delay(520L)
+
+                    withTimeoutOrNull(3500L) {
+                        suspendCancellableCoroutine<Bitmap?> { cont ->
+                            val resumed = AtomicBoolean(false)
+                            fun finish(bmp: Bitmap?) {
+                                if (resumed.compareAndSet(false, true) && cont.isActive) {
+                                    cont.resume(bmp)
+                                }
+                            }
+                            aMap.getMapScreenShot(object : AMap.OnMapScreenShotListener {
+                                override fun onMapScreenShot(bitmap: Bitmap?) {
+                                    if (bitmap != null) finish(bitmap)
+                                }
+
+                                override fun onMapScreenShot(bitmap: Bitmap?, status: Int) {
+                                    finish(bitmap)
+                                }
+                            })
+                        }
+                    }
+                } finally {
+                    // Restore normal interactive overlays & user's previous camera position
+                    runCatching {
+                        renderAmapOverlays(
+                            context = context,
+                            aMap = aMap,
+                            markerIconCache = markerIconCache,
+                            trip = latestTrip,
+                            legsById = latestLegsById,
+                            schedule = latestSchedule,
+                            selectedTravelerId = latestSelectedTravelerId,
+                            selectedLegId = latestSelectedLegId,
+                            isDarkMap = latestIsDarkMap,
+                            showEtaOnStops = true
+                        )
+                        val desiredMapType = if (latestIsDarkMap) AMap.MAP_TYPE_NIGHT else AMap.MAP_TYPE_NORMAL
+                        if (aMap.mapType != desiredMapType) {
+                            aMap.mapType = desiredMapType
+                        } else if (aMap.mapType != prevMapType && prevMapType == desiredMapType) {
+                            aMap.mapType = prevMapType
+                        }
+                        if (prevCamera != null) {
+                            aMap.moveCamera(CameraUpdateFactory.newCameraPosition(prevCamera))
+                        }
+                        renderModeController.scheduleIdleRenderMode(400L)
+                    }
+                }
+            }
+        }
+        onDispose {
+            snapshotController?.captureHandler = null
+        }
     }
 
     // Geometry signature tracks trip ID, ordered traveler origins, and ordered stop coordinates
@@ -501,7 +631,7 @@ private fun RealAmapTextureLayer(
             if (viewW <= 0 || viewH <= 0) return@post
 
             runCatching {
-                aMap.setRenderMode(GLSurfaceView.RENDERMODE_CONTINUOUSLY)
+                renderModeController.boostRenderMode()
                 if (focusPoints.size == 1) {
                     aMap.animateCamera(CameraUpdateFactory.newLatLngZoom(focusPoints.first(), 14f))
                 } else {
@@ -525,6 +655,8 @@ private fun RealAmapTextureLayer(
                         )
                     )
                 }
+                // Always schedule idle fallback in case camera is already at target and onCameraChangeFinish doesn't fire
+                renderModeController.scheduleIdleRenderMode(900L)
             }
         }
     }
@@ -533,6 +665,139 @@ private fun RealAmapTextureLayer(
         factory = { mapView },
         modifier = modifier.fillMaxSize()
     )
+}
+
+private fun renderAmapOverlays(
+    context: Context,
+    aMap: AMap,
+    markerIconCache: MutableMap<String, BitmapDescriptor>,
+    trip: Trip,
+    legsById: Map<String, ComputedLeg>,
+    schedule: TripScheduleResult,
+    selectedTravelerId: String?,
+    selectedLegId: String?,
+    isDarkMap: Boolean,
+    showEtaOnStops: Boolean
+) {
+    aMap.clear()
+
+    val hasFocus = selectedTravelerId != null || selectedLegId != null
+
+    // Traveler approach routes (dashed colored polylines + cached custom avatar pins)
+    trip.travelers.forEach { traveler ->
+        val firstStop = trip.stops.firstOrNull()
+        val legKey = firstStop?.let { trip.approachLegKey(traveler.id, it.id) }
+        val leg = legKey?.let { legsById[it] }
+        val focused = !hasFocus || selectedTravelerId == traveler.id || selectedLegId == legKey
+        val alpha = if (focused) 0xFF else 0x42
+        val argb = (alpha shl 24) or (traveler.colorHex.toInt() and 0x00FFFFFF)
+
+        val pts = leg?.polyline?.map { LatLng(it.lat, it.lng) }
+            ?: listOfNotNull(
+                LatLng(traveler.origin.point.lat, traveler.origin.point.lng),
+                firstStop?.let { LatLng(it.point.lat, it.point.lng) }
+            )
+
+        if (pts.size >= 2) {
+            aMap.addPolyline(
+                PolylineOptions()
+                    .addAll(pts)
+                    .width(if (focused) 13f else 7f)
+                    .color(argb)
+                    .setDottedLine(true)
+                    .setDottedLineType(PolylineOptions.DOTTEDLINE_TYPE_CIRCLE)
+            )
+        }
+
+        val originLatLng = LatLng(traveler.origin.point.lat, traveler.origin.point.lng)
+        val caption = "${traveler.name}·${traveler.origin.name}"
+        val iconCacheKey = "t:${traveler.name.take(1)}|$caption|${traveler.colorHex}|$focused|$isDarkMap"
+        val icon = markerIconCache.getOrPut(iconCacheKey) {
+            MapMarkerBitmapFactory.createTravelerMarker(
+                context = context,
+                initial = traveler.name,
+                caption = caption,
+                colorArgb = (0xFF shl 24) or (traveler.colorHex.toInt() and 0x00FFFFFF),
+                isFocused = focused,
+                isDark = isDarkMap
+            )
+        }
+        val overlapsMeet = firstStop != null &&
+            ScheduleCalculator.isSameSpot(traveler.origin.point, traveler.origin.name, firstStop.point, firstStop.name)
+        val marker = aMap.addMarker(
+            MarkerOptions()
+                .position(originLatLng)
+                // Place traveler pin neatly below Stop 0's ★ badge when sharing the same spot
+                .anchor(0.5f, if (overlapsMeet) -0.06f else 0.80f)
+                .icon(icon)
+        )
+        marker?.`object` = "trav:${traveler.id}"
+    }
+
+    // Shared multi-waypoint routes (glowing solid cobalt/cyan ribbon)
+    for (i in 0 until trip.stops.lastIndex) {
+        val from = trip.stops[i]
+        val to = trip.stops[i + 1]
+        val key = trip.sharedLegKey(from.id, to.id)
+        val leg = legsById[key]
+        val focused = !hasFocus || selectedLegId == key
+        val alpha = if (focused) 0xFF else 0x44
+        val baseRgb = if (isDarkMap) 0x0038BDF8 else 0x002563EB
+        val primaryColor = (alpha shl 24) or baseRgb
+
+        val pts = leg?.polyline?.map { LatLng(it.lat, it.lng) }
+            ?: listOf(LatLng(from.point.lat, from.point.lng), LatLng(to.point.lat, to.point.lng))
+
+        if (pts.size >= 2) {
+            if (focused) {
+                aMap.addPolyline(
+                    PolylineOptions()
+                        .addAll(pts)
+                        .width(24f)
+                        .color(
+                            if (isDarkMap) AndroidColor.argb(120, 56, 189, 248)
+                            else AndroidColor.argb(220, 255, 255, 255)
+                        )
+                )
+            }
+            aMap.addPolyline(
+                PolylineOptions()
+                    .addAll(pts)
+                    .width(if (focused) 14f else 8f)
+                    .color(primaryColor)
+            )
+        }
+    }
+
+    // Custom glass pill stop markers (with or without timestamps)
+    schedule.stopSchedules.forEach { stopSched ->
+        val latLng = LatLng(stopSched.stop.point.lat, stopSched.stop.point.lng)
+        val eta = if (!showEtaOnStops) {
+            ""
+        } else if (stopSched.isTimePending) {
+            "--:--"
+        } else {
+            ScheduleCalculator.formatMinuteOfDay(stopSched.arriveMinute)
+        }
+        val isMeet = stopSched.index == 0
+        val iconCacheKey = "s:${stopSched.index + 1}|${stopSched.stop.name}|$eta|$isMeet|$isDarkMap"
+        val icon = markerIconCache.getOrPut(iconCacheKey) {
+            MapMarkerBitmapFactory.createStopMarker(
+                context = context,
+                orderNumber = stopSched.index + 1,
+                name = stopSched.stop.name,
+                etaText = eta,
+                isMeetPoint = isMeet,
+                isDark = isDarkMap
+            )
+        }
+        aMap.addMarker(
+            MarkerOptions()
+                .position(latLng)
+                .anchor(0.5f, 0.94f)
+                .icon(icon)
+        )
+    }
 }
 
 @Composable
@@ -891,7 +1156,10 @@ private fun CartographicDemoMapCanvas(
             // Traveler Origin Orbs + Sleek Rounded Pill Callouts
             trip.travelers.forEach { traveler ->
                 val focused = !hasFocus || selectedTravelerId == traveler.id
-                val pos = project(traveler.origin.point)
+                val rawPos = project(traveler.origin.point)
+                val overlapsMeet = firstStop != null &&
+                    ScheduleCalculator.isSameSpot(traveler.origin.point, traveler.origin.name, firstStop.point, firstStop.name)
+                val pos = if (overlapsMeet) Offset(rawPos.x, rawPos.y - 22f * density) else rawPos
                 val c = Color(traveler.colorHex).copy(alpha = if (focused) 1f else 0.32f)
                 val orbR = 13f * density
 
@@ -941,7 +1209,7 @@ private fun CartographicDemoMapCanvas(
                 drawCircle(color = pinColor, radius = 4.2f * density, center = pos)
 
                 drawContext.canvas.nativeCanvas.apply {
-                    val eta = if (schedule.hasPendingLegs && stopSched.index > 0 && stopSched.incomingLeg == null) {
+                    val eta = if (stopSched.isTimePending) {
                         "--:--"
                     } else {
                         ScheduleCalculator.formatMinuteOfDay(stopSched.arriveMinute)

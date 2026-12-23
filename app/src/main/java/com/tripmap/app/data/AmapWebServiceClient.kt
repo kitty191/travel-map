@@ -135,7 +135,8 @@ class AmapWebServiceClient(
                 ),
                 transitOptions = emptyList(),
                 selectedOptionIndex = 0,
-                isLiveAmapData = hasLiveKey
+                // Local 0m short-circuit does not query AMap API; never mask real API key errors as "live"
+                isLiveAmapData = false
             )
             return@withContext RouteFetchResult(leg = zeroLeg, liveErrorMessage = null)
         }

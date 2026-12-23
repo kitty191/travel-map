@@ -4,5 +4,7 @@
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">true</item>
+        <!-- App manages Day/Night theme explicitly; prevent OEM Force Dark from inverting surfaces -->
+        <item name="android:forceDarkAllowed">false</item>
     </style>
 </resources>

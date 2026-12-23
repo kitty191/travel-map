@@ -6,6 +6,7 @@ import com.tripmap.app.model.LatLngPoint
 import com.tripmap.app.model.LegType
 import com.tripmap.app.model.TimeScheduleMode
 import com.tripmap.app.model.TransportMode
+import com.tripmap.app.navigation.TripMapImageExporter
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -172,6 +173,50 @@ class ScheduleAndShareEngineTest {
         assertTrue(TripShareCodec.decode(TripShareCodec.encode(emptyTravelerTrip)).isFailure)
 
         assertTrue(TripShareCodec.canEncode(GuangzhouDemoData.createDefaultGuangzhouTrip()))
+    }
+
+    @Test
+    fun shareableRouteMapChainContainsOrderedStopsWithZeroTimestamps() {
+        val trip = GuangzhouDemoData.createDefaultGuangzhouTrip()
+        val chain = TripMapImageExporter.buildRouteChainText(trip)
+        assertTrue(chain.contains("① ${trip.stops[0].name}"))
+        assertTrue(chain.contains("② ${trip.stops[1].name}"))
+        assertTrue(chain.contains("→"))
+        assertFalse("Route map legend must not contain clock timestamps", chain.contains(":"))
+        assertFalse("Route map legend must not contain minute durations", chain.contains("分钟"))
+        assertFalse("Route map legend must not contain hour durations", chain.contains("小时"))
+    }
+
+    @Test
+    fun soloBackwardTripOmitsGroupBufferAndPropagatesPendingTimes() {
+        val base = GuangzhouDemoData.createDefaultGuangzhouTrip()
+        val soloTrip = base.copy(
+            travelers = listOf(base.travelers.first()),
+            timeMode = TimeScheduleMode.BACKWARD,
+            targetMeetMinuteOfDay = 10 * 60 + 30,
+            bufferMinutes = 10
+        )
+        val s = soloTrip.stops
+        // Approach leg = 30m, Stop 0->1 leg MISSING, Stop 1->2 leg present
+        val partialLegs = mapOf(
+            soloTrip.approachLegKey(soloTrip.travelers[0].id, s[0].id) to fakeLeg("a1", LegType.APPROACH, 30 * 60),
+            soloTrip.sharedLegKey(s[1].id, s[2].id) to fakeLeg("s2", LegType.SHARED, 15 * 60)
+        )
+
+        val backwardRes = ScheduleCalculator.calculate(soloTrip, partialLegs)
+        // Solo backward trip must NOT subtract group buffer (10:30 - 30m = 10:00, not 09:50)
+        assertEquals(10 * 60, backwardRes.travelerSchedules[0].departMinute)
+        // Stop 0 time is known (user target 10:30), Stop 1 is pending, and Stop 2 inherits pending!
+        assertFalse(backwardRes.stopSchedules[0].isTimePending)
+        assertTrue(backwardRes.stopSchedules[1].isTimePending)
+        assertTrue(backwardRes.stopSchedules[2].isTimePending)
+
+        // Forward mode with missing approach leg marks Stop 0 AND all downstream stops pending
+        val forwardPendingRes = ScheduleCalculator.calculate(
+            soloTrip.copy(timeMode = TimeScheduleMode.FORWARD),
+            emptyMap()
+        )
+        assertTrue(forwardPendingRes.stopSchedules.all { it.isTimePending })
     }
 
     private fun fakeLeg(

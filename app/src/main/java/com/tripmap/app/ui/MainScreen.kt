@@ -1,5 +1,6 @@
 package com.tripmap.app.ui
 
+import android.graphics.Bitmap
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -48,6 +49,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -77,6 +79,7 @@ import com.tripmap.app.BuildConfig
 import com.tripmap.app.engine.ScheduleCalculator
 import com.tripmap.app.model.TravelerColorPalette
 import com.tripmap.app.navigation.AmapNavigationLauncher
+import com.tripmap.app.navigation.TripMapImageExporter
 import com.tripmap.app.ui.components.TripIcons
 import com.tripmap.app.ui.components.copyToClipboard
 import com.tripmap.app.ui.glass.GlassMaterial
@@ -87,6 +90,7 @@ import com.tripmap.app.ui.glass.LiquidGlassSurface
 import com.tripmap.app.ui.glass.glassPaletteFor
 import com.tripmap.app.ui.glass.rememberBackdropController
 import com.tripmap.app.ui.map.TripMapCanvas
+import com.tripmap.app.ui.map.rememberMapSnapshotController
 import com.tripmap.app.ui.sections.MeetingHubSection
 import com.tripmap.app.ui.sections.TimelineLegCard
 import com.tripmap.app.ui.sections.TimelineStopRow
@@ -98,6 +102,7 @@ import com.tripmap.app.ui.sheets.ShareTripSheet
 import com.tripmap.app.ui.sheets.StopEditorSheet
 import com.tripmap.app.ui.sheets.TravelerEditorSheet
 import com.tripmap.app.ui.sheets.TripSwitcherSheet
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -116,6 +121,8 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
     val haptic = LocalHapticFeedback.current
     val palette = remember(state.isDarkMap) { glassPaletteFor(state.isDarkMap) }
     val backdropController = rememberBackdropController()
+    val mapSnapshotController = rememberMapSnapshotController()
+    val mainScope = rememberCoroutineScope()
 
     var recenterNonce by rememberSaveable { mutableIntStateOf(0) }
     var sheetDetent by rememberSaveable { mutableStateOf(SheetDetent.HALF) }
@@ -129,6 +136,8 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
     var showAddTravelerSheet by rememberSaveable { mutableStateOf(false) }
     var detailLegId by rememberSaveable { mutableStateOf<String?>(null) }
     var showShareSheet by rememberSaveable { mutableStateOf(false) }
+    var shareMapBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var isGeneratingShareMap by remember { mutableStateOf(false) }
     var showSettingsSheet by rememberSaveable { mutableStateOf(false) }
     var showTripSwitcherSheet by rememberSaveable { mutableStateOf(false) }
 
@@ -152,6 +161,10 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
         backdropController.invalidate()
     }
 
+    LaunchedEffect(state.activeTrip.id) {
+        expandedStopId = null
+    }
+
     LaunchedEffect(state.showCreateTripPrompt) {
         if (state.showCreateTripPrompt) {
             showTripSwitcherSheet = false
@@ -165,13 +178,14 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
         }
     }
 
-    // Three-state routing status indicator:
-    // 1. LIVE (Green): at least one leg returned verified live AMap data
-    // 2. DEGRADED (Amber): live key configured, yet all computed legs degraded to offline or live error occurred
+    // Three-state routing status indicator (excludes 0m local short-circuit legs so they never mask key errors):
+    // 1. LIVE (Green): at least one real non-zero leg returned verified live AMap data
+    // 2. DEGRADED (Amber): live key configured, yet all real legs degraded to offline or live error occurred
     // 3. DEMO (Blue): no live key configured or manually switched to offline demo routing
-    val hasAnyLiveLeg = state.legsById.values.any { it.isLiveAmapData }
+    val realLegs = state.legsById.values.filter { it.distanceMeters > 0 || it.durationSec > 0 }
+    val hasAnyLiveLeg = realLegs.any { it.isLiveAmapData }
     val isDegradedLive = !hasAnyLiveLeg && state.effectiveWebServiceKey.isNotBlank() && (
-        (state.legsById.isNotEmpty() && state.legsById.values.all { !it.isLiveAmapData }) ||
+        (realLegs.isNotEmpty() && realLegs.all { !it.isLiveAmapData }) ||
             state.lastRoutingError != null
         )
     val (statusDotColor, statusModeText) = when {
@@ -199,6 +213,7 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
                 forceDemoCanvas = state.forceDemoMap,
                 recenterNonce = recenterNonce,
                 bottomSheetFraction = sheetDetent.fraction,
+                snapshotController = mapSnapshotController,
                 onMapCameraMoving = {
                     if (!useRealAmap) backdropController.invalidateThrottled(24L)
                 },
@@ -264,8 +279,13 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
+                                        val partyLabel = when (state.activeTrip.travelers.size) {
+                                            0 -> "待设起点"
+                                            1 -> "单人规划"
+                                            else -> "${state.activeTrip.travelers.size}人同行"
+                                        }
                                         Text(
-                                            text = "${state.activeTrip.city} · ${state.activeTrip.travelers.size}人同行 · $statusModeText",
+                                            text = "${state.activeTrip.city} · $partyLabel · $statusModeText",
                                             fontSize = 11.sp,
                                             color = palette.textSecondary,
                                             maxLines = 1,
@@ -331,7 +351,10 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
                     ) {
                         val allSelected = state.selectedTravelerId == null && state.selectedLegId == null
                         GlassPressButton(
-                            onClick = { viewModel.selectTravelerFilter(null) },
+                            onClick = {
+                                viewModel.selectTravelerFilter(null)
+                                if (sheetDetent == SheetDetent.EXPANDED) sheetDetent = SheetDetent.HALF
+                            },
                             cornerRadius = 20.dp,
                             tier = GlassTier.CRYSTAL_PILL,
                             material = if (allSelected) GlassMaterial.TINTED else GlassMaterial.CLEAR,
@@ -355,7 +378,10 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
                             val selected = state.selectedTravelerId == traveler.id
                             val tColor = Color(traveler.colorHex)
                             GlassPressButton(
-                                onClick = { viewModel.selectTravelerFilter(traveler.id) },
+                                onClick = {
+                                    viewModel.selectTravelerFilter(traveler.id)
+                                    if (sheetDetent == SheetDetent.EXPANDED) sheetDetent = SheetDetent.HALF
+                                },
                                 cornerRadius = 20.dp,
                                 tier = GlassTier.CRYSTAL_PILL,
                                 material = if (selected) GlassMaterial.TINTED else GlassMaterial.CLEAR,
@@ -411,28 +437,6 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
                             }
                         }
                     }
-
-                    AnimatedVisibility(
-                        visible = state.statusBanner != null,
-                        enter = fadeIn(),
-                        exit = fadeOut()
-                    ) {
-                        LiquidGlassSurface(
-                            cornerRadius = 18.dp,
-                            tier = GlassTier.CRYSTAL_PILL,
-                            material = GlassMaterial.TINTED,
-                            tintColor = Color(0xFF0F172A),
-                            tintAlpha = 0.78f
-                        ) {
-                            Text(
-                                text = state.statusBanner.orEmpty(),
-                                color = Color.White,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                            )
-                        }
-                    }
                 }
 
                 val coroutineScope = rememberCoroutineScope()
@@ -465,9 +469,12 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
                     }
                 }
 
-                // Right-edge floating map controls: measured at bottom-end with full height budget
-                // (never squished by expandedHeight padding!) then translated cleanly above the sheet.
-                if (sheetDetent != SheetDetent.EXPANDED || isDraggingSheet) {
+                // Right-edge floating map controls: smoothly fade out all the way down to 2px
+                // (never abruptly vanish on drag release, and zero per-frame recompositions via derivedStateOf).
+                val showFloatingMapControls by remember {
+                    derivedStateOf { sheetOffsetAnim.value > 2f }
+                }
+                if (showFloatingMapControls) {
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
@@ -497,6 +504,7 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
                         GlassPressButton(
                             onClick = {
                                 viewModel.selectTravelerFilter(null)
+                                if (sheetDetent == SheetDetent.EXPANDED) sheetDetent = SheetDetent.HALF
                                 recenterNonce++
                             },
                             modifier = Modifier.size(44.dp),
@@ -536,23 +544,26 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
                                 .fillMaxWidth()
                                 .pointerInput(halfOffsetPx, overviewOffsetPx) {
                                     var totalDrag = 0f
+                                    var dragOffset = 0f
                                     detectVerticalDragGestures(
                                         onDragStart = {
                                             totalDrag = 0f
+                                            dragOffset = sheetOffsetAnim.value
                                             isDraggingSheet = true
                                         },
                                         onVerticalDrag = { change, dragAmount ->
                                             change.consume()
                                             totalDrag += dragAmount
-                                            val nextPx = (sheetOffsetAnim.value + dragAmount)
+                                            dragOffset = (dragOffset + dragAmount)
                                                 .coerceIn(0f, overviewOffsetPx)
+                                            val snapped = dragOffset
                                             coroutineScope.launch {
-                                                sheetOffsetAnim.snapTo(nextPx)
+                                                sheetOffsetAnim.snapTo(snapped)
                                             }
                                         },
                                         onDragEnd = {
                                             isDraggingSheet = false
-                                            val current = sheetOffsetAnim.value
+                                            val current = dragOffset
                                             val swipeThreshold = with(density) { 36.dp.toPx() }
                                             val next = when {
                                                 totalDrag < -swipeThreshold -> when {
@@ -572,15 +583,16 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
                                             if (next != sheetDetent) {
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 sheetDetent = next
-                                            }
-                                            coroutineScope.launch {
-                                                sheetOffsetAnim.animateTo(
-                                                    targetValue = detentOffsetPx(next),
-                                                    animationSpec = spring(
-                                                        dampingRatio = 0.78f,
-                                                        stiffness = Spring.StiffnessMediumLow
+                                            } else {
+                                                coroutineScope.launch {
+                                                    sheetOffsetAnim.animateTo(
+                                                        targetValue = detentOffsetPx(next),
+                                                        animationSpec = spring(
+                                                            dampingRatio = 0.78f,
+                                                            stiffness = Spring.StiffnessMediumLow
+                                                        )
                                                     )
-                                                )
+                                                }
                                             }
                                         },
                                         onDragCancel = {
@@ -647,9 +659,30 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
                                                 color = palette.textSecondary
                                             )
                                         }
+                                    } else if (firstStopName == null) {
+                                        Column(modifier = Modifier.padding(bottom = 2.dp)) {
+                                            Text(
+                                                text = "从 ${state.activeTrip.travelers.first().origin.name} 出发",
+                                                fontSize = 16.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = palette.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = if (isMultiPerson) {
+                                                    "${state.activeTrip.travelers.size}人已设起点 · 待选汇合点或途经点"
+                                                } else {
+                                                    "已设出发起点 · 点击下方添加途经点"
+                                                },
+                                                fontSize = 11.5.sp,
+                                                color = palette.textSecondary
+                                            )
+                                        }
                                     } else {
+                                        val firstStopPending = state.schedule.stopSchedules.firstOrNull()?.isTimePending == true
                                         Text(
-                                            text = if (state.schedule.hasPendingLegs && state.activeTrip.stops.isNotEmpty()) {
+                                            text = if (firstStopPending) {
                                                 "--:--"
                                             } else {
                                                 ScheduleCalculator.formatMinuteOfDay(state.schedule.meetMinute)
@@ -660,11 +693,7 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
                                             style = TextStyle(fontFeatureSettings = "tnum")
                                         )
                                         Column(modifier = Modifier.padding(bottom = 2.dp)) {
-                                            val headline = when {
-                                                firstStopName == null -> "从 ${state.activeTrip.travelers.first().origin.name} 出发"
-                                                isMultiPerson -> "$firstStopName 汇合"
-                                                else -> "首站 $firstStopName"
-                                            }
+                                            val headline = if (isMultiPerson) "$firstStopName 汇合" else "首站 $firstStopName"
                                             Text(
                                                 text = headline,
                                                 fontSize = 14.sp,
@@ -678,14 +707,10 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
                                             } else {
                                                 "约 ¥${state.schedule.totalEstimatedCostYuan.roundToInt()}"
                                             }
-                                            val endText = if (state.schedule.hasPendingLegs) "--:--" else ScheduleCalculator.formatMinuteOfDay(state.schedule.totalEndMinute)
-                                            val subSummary = if (state.activeTrip.stops.isEmpty()) {
-                                                "${state.activeTrip.travelers.size}人已设起点 · 待添加途经点"
-                                            } else {
-                                                "${state.activeTrip.stops.size}站 · 结束 $endText · $costSummary"
-                                            }
+                                            val endPending = state.schedule.stopSchedules.lastOrNull()?.isTimePending == true
+                                            val endText = if (endPending) "--:--" else ScheduleCalculator.formatMinuteOfDay(state.schedule.totalEndMinute)
                                             Text(
-                                                text = subSummary,
+                                                text = "${state.activeTrip.stops.size}站 · 结束 $endText · $costSummary",
                                                 fontSize = 11.5.sp,
                                                 color = palette.textSecondary,
                                                 style = TextStyle(fontFeatureSettings = "tnum")
@@ -700,18 +725,26 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
                                         .clip(CircleShape)
                                         .background(palette.innerTileBg)
                                         .border(0.8.dp, palette.innerTileTopGlint, CircleShape)
-                                        .clickable {
+                                        .clickable(enabled = !state.isRouting) {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             viewModel.refreshAllRoutes()
                                         },
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Refresh,
-                                        contentDescription = "刷新路线",
-                                        tint = palette.textPrimary,
-                                        modifier = Modifier.size(17.dp)
-                                    )
+                                    if (state.isRouting) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(15.dp),
+                                            strokeWidth = 2.dp,
+                                            color = palette.accentBlue
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Refresh,
+                                            contentDescription = "刷新路线",
+                                            tint = palette.textPrimary,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -719,16 +752,22 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
                         HorizontalDivider(color = palette.divider)
 
                         val settledBottomPad = with(density) { detentOffsetPx(sheetDetent).toDp() }
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(
-                                start = 16.dp,
-                                end = 16.dp,
-                                top = 14.dp,
-                                bottom = 18.dp + settledBottomPad
-                            ),
-                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
                         ) {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                userScrollEnabled = sheetDetent != SheetDetent.OVERVIEW,
+                                contentPadding = PaddingValues(
+                                    start = 16.dp,
+                                    end = 16.dp,
+                                    top = 14.dp,
+                                    bottom = 18.dp + settledBottomPad
+                                ),
+                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
                                 item(key = "meeting_hub") {
                                     MeetingHubSection(
                                         trip = state.activeTrip,
@@ -842,7 +881,7 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
                                             palette = palette,
                                             isFirst = idx == 0,
                                             isLast = idx == state.schedule.stopSchedules.lastIndex,
-                                            isPendingTime = state.schedule.hasPendingLegs && idx > 0 && stopSched.incomingLeg == null,
+                                            isPendingTime = stopSched.isTimePending,
                                             isExpanded = expandedStopId == stopSched.stop.id,
                                             canDelete = true,
                                             isMultiTraveler = state.activeTrip.travelers.size >= 2,
@@ -951,6 +990,7 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
                                                 }
                                             }
 
+                                            val isMulti = state.activeTrip.travelers.size >= 2
                                             Box(
                                                 modifier = Modifier
                                                     .weight(1f)
@@ -964,7 +1004,11 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
                                                     .clickable {
                                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                         viewModel.searchPoi("")
-                                                        showMeetPointPickerSheet = true
+                                                        if (isMulti) {
+                                                            showMeetPointPickerSheet = true
+                                                        } else {
+                                                            showAddTravelerSheet = true
+                                                        }
                                                     }
                                                     .padding(vertical = 13.dp),
                                                 contentAlignment = Alignment.Center
@@ -974,13 +1018,17 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
                                                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                                                 ) {
                                                     Icon(
-                                                        imageVector = Icons.Rounded.Place,
+                                                        imageVector = if (isMulti) Icons.Rounded.Place else TripIcons.PersonAdd,
                                                         contentDescription = null,
                                                         tint = palette.accentEmerald,
                                                         modifier = Modifier.size(17.dp)
                                                     )
                                                     Text(
-                                                        text = if (state.activeTrip.stops.isEmpty()) "设置汇合点" else "更换汇合点",
+                                                        text = when {
+                                                            !isMulti -> "添加同伴"
+                                                            state.activeTrip.stops.isEmpty() -> "设置汇合点"
+                                                            else -> "更换汇合点"
+                                                        },
                                                         color = palette.accentEmerald,
                                                         fontSize = 13.5.sp,
                                                         fontWeight = FontWeight.Bold
@@ -991,6 +1039,38 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
                                     }
                                 }
                             }
+
+                            if (sheetDetent == SheetDetent.OVERVIEW) {
+                                // In collapsed OVERVIEW mode, touching or swiping up on the peek slit expands to HALF
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .pointerInput(Unit) {
+                                            var dragSum = 0f
+                                            detectVerticalDragGestures(
+                                                onDragStart = { dragSum = 0f },
+                                                onVerticalDrag = { change, dragAmount ->
+                                                    change.consume()
+                                                    dragSum += dragAmount
+                                                },
+                                                onDragEnd = {
+                                                    if (dragSum < -with(density) { 18.dp.toPx() }) {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        sheetDetent = SheetDetent.HALF
+                                                    }
+                                                }
+                                            )
+                                        }
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null
+                                        ) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            sheetDetent = SheetDetent.HALF
+                                        }
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1037,7 +1117,7 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
 
     if (showAddStopSheet) {
         PoiPickerSheet(
-            title = "添加共同前往的景点",
+            title = if (state.activeTrip.travelers.size >= 2) "添加共同途经点" else "添加途经点",
             city = state.activeTrip.city,
             palette = palette,
             results = state.poiResults,
@@ -1128,25 +1208,116 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
     }
 
     if (showShareSheet) {
-        val canExportTrip = com.tripmap.app.engine.TripShareCodec.canEncode(state.activeTrip)
+        val canExportMap = state.activeTrip.stops.isNotEmpty() || state.activeTrip.travelers.isNotEmpty()
+        val canExportCode = com.tripmap.app.engine.TripShareCodec.canEncode(state.activeTrip)
+        var isExportingImage by remember { mutableStateOf(false) }
+        var shareGenerateJob by remember { mutableStateOf<Job?>(null) }
+        var shareGenerateGen by remember { mutableIntStateOf(0) }
+
+        fun triggerGenerateMap() {
+            if (!canExportMap) return
+            val gen = ++shareGenerateGen
+            shareGenerateJob?.cancel()
+            isGeneratingShareMap = true
+            shareGenerateJob = mainScope.launch {
+                try {
+                    val bmp = runCatching {
+                        mapSnapshotController.captureCleanRouteMap(
+                            trip = state.activeTrip,
+                            legsById = state.legsById,
+                            isDarkMap = state.isDarkMap
+                        )
+                    }.getOrNull()
+                    if (showShareSheet && shareGenerateGen == gen) {
+                        shareMapBitmap = bmp
+                    }
+                } finally {
+                    if (shareGenerateGen == gen) {
+                        isGeneratingShareMap = false
+                    }
+                }
+            }
+        }
+
+        LaunchedEffect(
+            showShareSheet,
+            state.activeTrip.id,
+            state.activeTrip.stops,
+            state.activeTrip.travelers,
+            state.legsById,
+            state.isRouting,
+            state.isDarkMap
+        ) {
+            if (!canExportMap) {
+                shareGenerateGen++
+                shareGenerateJob?.cancel()
+                isGeneratingShareMap = false
+                shareMapBitmap = null
+            } else if (!state.isRouting) {
+                triggerGenerateMap()
+            }
+        }
+
         ShareTripSheet(
-            canExport = canExportTrip,
-            shareCode = remember(state.activeTrip, canExportTrip) {
-                if (canExportTrip) viewModel.exportShareCode() else ""
+            canExportMap = canExportMap,
+            canExportCode = canExportCode,
+            shareCode = remember(state.activeTrip, canExportCode) {
+                if (canExportCode) viewModel.exportShareCode() else ""
             },
+            mapPreviewBitmap = shareMapBitmap,
+            isGeneratingMap = isGeneratingShareMap || (canExportMap && state.isRouting),
             palette = palette,
+            onRegenerateMap = { triggerGenerateMap() },
+            onShareMapImage = { bmp ->
+                if (!isExportingImage) {
+                    mainScope.launch {
+                        isExportingImage = true
+                        TripMapImageExporter.shareMapImage(context, bmp, state.activeTrip.title)
+                            .onFailure { err ->
+                                Toast.makeText(context, "调起分享失败：${err.message ?: "请重试"}", Toast.LENGTH_SHORT).show()
+                            }
+                        isExportingImage = false
+                    }
+                }
+            },
+            onSaveMapToGallery = { bmp ->
+                if (!isExportingImage) {
+                    mainScope.launch {
+                        isExportingImage = true
+                        TripMapImageExporter.saveMapImageToGallery(context, bmp, state.activeTrip.title)
+                            .onSuccess { savedPath ->
+                                Toast.makeText(context, "已保存到相册 $savedPath", Toast.LENGTH_SHORT).show()
+                            }
+                            .onFailure { err ->
+                                Toast.makeText(context, "保存相册失败：${err.message ?: "请重试"}", Toast.LENGTH_LONG).show()
+                            }
+                        isExportingImage = false
+                    }
+                }
+            },
             onCopyCode = { code ->
                 copyToClipboard(context, "TripMap 行程码", code)
                 Toast.makeText(context, "已复制行程码，直接发微信群即可", Toast.LENGTH_SHORT).show()
             },
             onImportCode = { raw ->
                 val res = viewModel.importShareCode(raw)
-                res.onSuccess { showShareSheet = false }
-                    .onFailure { err ->
-                        Toast.makeText(context, err.message ?: "导入失败", Toast.LENGTH_LONG).show()
-                    }
+                res.onSuccess {
+                    shareGenerateGen++
+                    shareGenerateJob?.cancel()
+                    isGeneratingShareMap = false
+                    showShareSheet = false
+                    shareMapBitmap = null
+                }.onFailure { err ->
+                    Toast.makeText(context, err.message ?: "导入失败", Toast.LENGTH_LONG).show()
+                }
             },
-            onDismiss = { showShareSheet = false }
+            onDismiss = {
+                shareGenerateGen++
+                shareGenerateJob?.cancel()
+                isGeneratingShareMap = false
+                showShareSheet = false
+                shareMapBitmap = null
+            }
         )
     }
 
@@ -1154,6 +1325,7 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
         TripSwitcherSheet(
             trips = state.trips,
             activeTripId = state.activeTrip.id,
+            activeCity = state.activeTrip.city,
             palette = palette,
             onSelect = {
                 viewModel.selectTrip(it)
@@ -1180,6 +1352,7 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
             hasBuildWebKey = state.hasBuildWebServiceKey,
             forceDemoRouting = state.forceDemoRouting,
             forceDemoMap = state.forceDemoMap,
+            isDarkMap = state.isDarkMap,
             isAmapAppInstalled = remember { AmapNavigationLauncher.isAmapInstalled(context) },
             signingSha1 = remember { AmapNavigationLauncher.getAppSigningSha1(context) },
             palette = palette,
@@ -1193,6 +1366,7 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
             },
             onToggleDemoRouting = viewModel::toggleDemoRoutingOverride,
             onToggleDemoMap = viewModel::toggleDemoMapOverride,
+            onToggleDarkMap = viewModel::toggleDarkMap,
             onDismiss = { showSettingsSheet = false }
         )
     }
@@ -1208,6 +1382,35 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
             },
             onDismiss = { viewModel.dismissCreateTripPrompt() }
         )
+    }
+
+    // Floating status/error banner sits above ALL in-window modals so API key or network errors
+    // triggered inside POI search / edit sheets are never hidden underneath the modal scrim.
+    AnimatedVisibility(
+        visible = state.statusBanner != null,
+        enter = fadeIn(),
+        exit = fadeOut(),
+        modifier = Modifier
+            .align(Alignment.TopCenter)
+            .statusBarsPadding()
+            .padding(top = 12.dp, start = 16.dp, end = 16.dp)
+    ) {
+        LiquidGlassSurface(
+            cornerRadius = 18.dp,
+            tier = GlassTier.CRYSTAL_PILL,
+            material = GlassMaterial.TINTED,
+            tintColor = if (state.isDarkMap) Color(0xFF334155) else Color(0xFF0F172A),
+            tintAlpha = 0.90f,
+            elevation = 8.dp
+        ) {
+            Text(
+                text = state.statusBanner.orEmpty(),
+                color = Color.White,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+            )
+        }
     }
     }
 }

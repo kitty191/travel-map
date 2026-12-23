@@ -123,10 +123,11 @@ object MapMarkerBitmapFactory {
         }
 
         val label = if (name.length > 8) name.take(7) + "…" else name
+        val hasEta = etaText.isNotBlank()
         val titleW = titlePaint.measureText(label)
-        val etaW = etaPaint.measureText(etaText)
+        val etaW = if (hasEta) etaPaint.measureText(etaText) else 0f
         val badgeD = 22f * d
-        val pillW = badgeD + 8f * d + titleW + 6f * d + etaW + 12f * d
+        val pillW = badgeD + 8f * d + titleW + (if (hasEta) 6f * d + etaW else 0f) + 12f * d
         val pillH = 30f * d
         val pointerH = 7f * d
         val pad = 8f * d
@@ -162,13 +163,15 @@ object MapMarkerBitmapFactory {
         val numY = badgeCy - (numPaint.descent() + numPaint.ascent()) / 2f
         canvas.drawText(if (isMeetPoint) "★" else "$orderNumber", badgeCx, numY, numPaint)
 
-        // Venue title + ETA
+        // Venue title + optional ETA
         val textX = badgeCx + badgeD / 2f + 6f * d
         val titleY = rect.centerY() - (titlePaint.descent() + titlePaint.ascent()) / 2f
         canvas.drawText(label, textX, titleY, titlePaint)
 
-        val etaY = rect.centerY() - (etaPaint.descent() + etaPaint.ascent()) / 2f
-        canvas.drawText(etaText, textX + titleW + 6f * d, etaY, etaPaint)
+        if (hasEta) {
+            val etaY = rect.centerY() - (etaPaint.descent() + etaPaint.ascent()) / 2f
+            canvas.drawText(etaText, textX + titleW + 6f * d, etaY, etaPaint)
+        }
 
         return BitmapDescriptorFactory.fromBitmap(bitmap)
     }

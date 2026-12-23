@@ -33,7 +33,8 @@ data class StopSchedule(
     val stop: TripStop,
     val incomingLeg: ComputedLeg?,
     val arriveMinute: Int,
-    val leaveMinute: Int
+    val leaveMinute: Int,
+    val isTimePending: Boolean = false
 )
 
 @Immutable
@@ -79,6 +80,7 @@ object ScheduleCalculator {
             )
         }
 
+        val effectiveBufferMinutes = if (trip.travelers.size <= 1) 0 else trip.bufferMinutes
         val rawTravelers = trip.travelers.map { traveler ->
             val key = trip.approachLegKey(traveler.id, firstStop.id)
             val leg = legsById[key]
@@ -102,7 +104,7 @@ object ScheduleCalculator {
                 }
                 TimeScheduleMode.BACKWARD -> {
                     val arr = trip.targetMeetMinuteOfDay
-                    val dep = if (sameOriginAsMeet) arr else arr - durationMin - trip.bufferMinutes
+                    val dep = if (sameOriginAsMeet) arr else arr - durationMin - effectiveBufferMinutes
                     RawTravelerTiming(traveler, leg, dep, arr, sameOriginAsMeet)
                 }
             }
@@ -131,6 +133,8 @@ object ScheduleCalculator {
         }
 
         val travelerCount = trip.travelers.size.coerceAtLeast(1)
+        val approachPending = travelerSchedules.any { !it.isAtOriginMeetPoint && it.leg == null }
+        var runningStopPending = trip.timeMode == TimeScheduleMode.FORWARD && approachPending
         val stopSchedules = mutableListOf<StopSchedule>()
         var currentArrive = meetMinute
         var totalSharedDist = 0
@@ -145,6 +149,9 @@ object ScheduleCalculator {
             }
 
             if (idx > 0) {
+                if (incomingLeg == null) {
+                    runningStopPending = true
+                }
                 val travelMin = when {
                     incomingLeg != null && incomingLeg.durationSec == 0 && incomingLeg.distanceMeters <= 80 -> 0
                     incomingLeg != null -> ceil(incomingLeg.durationSec / 60.0).toInt().coerceAtLeast(1)
@@ -162,13 +169,13 @@ object ScheduleCalculator {
                     stop = stop,
                     incomingLeg = incomingLeg,
                     arriveMinute = currentArrive,
-                    leaveMinute = leave
+                    leaveMinute = leave,
+                    isTimePending = runningStopPending
                 )
             )
         }
 
-        val hasPendingLegs = travelerSchedules.any { !it.isAtOriginMeetPoint && it.leg == null } ||
-            stopSchedules.drop(1).any { it.incomingLeg == null }
+        val hasPendingLegs = approachPending || stopSchedules.drop(1).any { it.incomingLeg == null }
 
         return TripScheduleResult(
             travelerSchedules = travelerSchedules,

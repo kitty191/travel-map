@@ -262,6 +262,7 @@ class BackdropState(
 }
 
 val LocalBackdropState = compositionLocalOf<BackdropState?> { null }
+val LocalGlassDarkMode = compositionLocalOf { false }
 
 enum class GlassMaterial {
     CLEAR,
@@ -414,7 +415,10 @@ fun LiquidGlassBackdropHost(
         sheetBlurLayer.renderEffect = sheetBlurEffect
     }
 
-    CompositionLocalProvider(LocalBackdropState provides state) {
+    CompositionLocalProvider(
+        LocalBackdropState provides state,
+        LocalGlassDarkMode provides isDarkMap
+    ) {
         Box(modifier = modifier.fillMaxSize()) {
             val backdropModifier = if (enableLiveBackdrop) {
                 Modifier
@@ -490,7 +494,7 @@ fun LiquidGlassSurface(
     content: @Composable BoxScope.() -> Unit
 ) {
     val backdropState = LocalBackdropState.current
-    val isDark = backdropState?.isDark ?: false
+    val isDark = LocalGlassDarkMode.current
     val liveBackdropEnabled = backdropState?.liveBackdropEnabled ?: false
     val resolvedTint = tintColor ?: if (isDark) Color(0xFF0F172A) else Color(0xFFFDFEFF)
     val resolvedAlpha = tintAlpha ?: when (material) {
@@ -583,15 +587,14 @@ fun LiquidGlassSurface(
                 .drawBehind {
                     val canUseAgsl = liveBackdropEnabled &&
                         runtimeShader != null &&
-                        backdropState != null &&
                         size.width >= 4f &&
                         size.height >= 4f &&
                         boundsInRoot.width > 0f
 
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && canUseAgsl) {
-                        val bState = backdropState!!
+                        val bState = backdropState ?: return@drawBehind
                         val tick = bState.controller.tick
-                        val shader = runtimeShader!!
+                        val shader = runtimeShader
 
                         val relLeft = boundsInRoot.left - bState.hostOriginInRoot.x
                         val relTop = boundsInRoot.top - bState.hostOriginInRoot.y

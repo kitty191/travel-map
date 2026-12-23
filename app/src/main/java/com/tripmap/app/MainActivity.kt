@@ -6,6 +6,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -36,15 +37,28 @@ class MainActivity : ComponentActivity() {
                 val controller = WindowCompat.getInsetsController(window, view)
                 controller.isAppearanceLightStatusBars = !isDarkMap
                 controller.isAppearanceLightNavigationBars = !isDarkMap
+                window.decorView.setBackgroundColor(
+                    if (isDarkMap) 0xFF0B1322.toInt() else 0xFFEAF2F8.toInt()
+                )
+                window.isNavigationBarContrastEnforced = false
             }
 
             MaterialTheme(
-                colorScheme = lightColorScheme(
-                    primary = Color(0xFF2563EB),
-                    secondary = Color(0xFF0EA5E9),
-                    background = Color(0xFFEAF2F8),
-                    surface = Color(0xFFF8FAFC)
-                )
+                colorScheme = if (isDarkMap) {
+                    darkColorScheme(
+                        primary = Color(0xFF38BDF8),
+                        secondary = Color(0xFF0EA5E9),
+                        background = Color(0xFF0B1322),
+                        surface = Color(0xFF0F172A)
+                    )
+                } else {
+                    lightColorScheme(
+                        primary = Color(0xFF2563EB),
+                        secondary = Color(0xFF0EA5E9),
+                        background = Color(0xFFEAF2F8),
+                        surface = Color(0xFFF8FAFC)
+                    )
+                }
             ) {
                 MainScreen(viewModel = vm)
             }

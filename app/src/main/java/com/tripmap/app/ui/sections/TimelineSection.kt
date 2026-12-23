@@ -101,7 +101,7 @@ fun TimelineLegCard(
                         modifier = Modifier.weight(1f)
                     ) {
                         Text(
-                            text = ScheduleCalculator.formatDurationMinutes(leg.durationSec),
+                            text = if (leg.durationSec <= 0) "同地点 · 0分钟" else ScheduleCalculator.formatDurationMinutes(leg.durationSec),
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.Bold,
                             color = palette.textPrimary
@@ -170,12 +170,12 @@ fun TimelineStopRow(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Text(
-                text = if (isPendingTime) "--:--" else ScheduleCalculator.formatMinuteOfDay(stopSchedule.arriveMinute),
-                fontSize = 12.5.sp,
+            CompactTimelineClock(
+                formatted = if (isPendingTime) "--:--" else ScheduleCalculator.formatMinuteOfDay(stopSchedule.arriveMinute),
+                fontSizeSp = 12.5f,
                 fontWeight = FontWeight.ExtraBold,
                 color = palette.textPrimary,
-                style = TextStyle(fontFeatureSettings = "tnum")
+                prefixColor = palette.accentRose
             )
             Box(
                 modifier = Modifier
@@ -192,11 +192,12 @@ fun TimelineStopRow(
                     fontWeight = FontWeight.ExtraBold
                 )
             }
-            Text(
-                text = if (isPendingTime) "--:--" else ScheduleCalculator.formatMinuteOfDay(stopSchedule.leaveMinute),
-                fontSize = 11.sp,
+            CompactTimelineClock(
+                formatted = if (isPendingTime) "--:--" else ScheduleCalculator.formatMinuteOfDay(stopSchedule.leaveMinute),
+                fontSizeSp = 11f,
+                fontWeight = FontWeight.Normal,
                 color = palette.textMuted,
-                style = TextStyle(fontFeatureSettings = "tnum")
+                prefixColor = palette.textMuted
             )
         }
 
@@ -331,7 +332,7 @@ fun TimelineStopRow(
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(
                                             if (active) palette.accentBlue
-                                            else palette.textPrimary.copy(alpha = 0.06f)
+                                            else palette.textPrimary.copy(alpha = if (palette.isDark) 0.12f else 0.06f)
                                         )
                                         .clickable { onSetStayMinutes(mins) }
                                         .padding(horizontal = 10.dp, vertical = 6.dp)
@@ -340,7 +341,9 @@ fun TimelineStopRow(
                                         text = text,
                                         fontSize = 11.5.sp,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = if (active) Color.White else palette.textSecondary
+                                        color = if (active) {
+                                            if (palette.isDark) Color(0xFF0F172A) else Color.White
+                                        } else palette.textSecondary
                                     )
                                 }
                             }
@@ -354,9 +357,9 @@ fun TimelineStopRow(
                         ) {
                             ActionOutlinePill(
                                 icon = Icons.Rounded.Edit,
-                                label = "编辑/换地点",
+                                label = "编辑",
                                 palette = palette,
-                                modifier = Modifier.weight(1.3f),
+                                modifier = Modifier.weight(1f),
                                 tint = palette.accentBlue,
                                 onClick = onEdit
                             )
@@ -393,5 +396,49 @@ fun TimelineStopRow(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun CompactTimelineClock(
+    formatted: String,
+    fontSizeSp: Float,
+    fontWeight: FontWeight,
+    color: Color,
+    prefixColor: Color
+) {
+    val spaceIdx = formatted.indexOf(' ')
+    if (spaceIdx > 0) {
+        val dayPrefix = formatted.substring(0, spaceIdx)
+        val clockPart = formatted.substring(spaceIdx + 1)
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = dayPrefix,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.Bold,
+                color = prefixColor,
+                maxLines = 1,
+                softWrap = false
+            )
+            Text(
+                text = clockPart,
+                fontSize = fontSizeSp.sp,
+                fontWeight = fontWeight,
+                color = color,
+                maxLines = 1,
+                softWrap = false,
+                style = TextStyle(fontFeatureSettings = "tnum")
+            )
+        }
+    } else {
+        Text(
+            text = formatted,
+            fontSize = fontSizeSp.sp,
+            fontWeight = fontWeight,
+            color = color,
+            maxLines = 1,
+            softWrap = false,
+            style = TextStyle(fontFeatureSettings = "tnum")
+        )
     }
 }

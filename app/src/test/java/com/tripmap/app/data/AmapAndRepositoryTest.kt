@@ -334,7 +334,7 @@ class AmapAndRepositoryTest {
             assertEquals(0, result.leg.durationSec)
             assertEquals(0, result.leg.distanceMeters)
             assertEquals(0.0, result.leg.costYuan, 0.001)
-            assertTrue(result.leg.isLiveAmapData)
+            assertFalse("Local 0m short-circuit must not masquerade as live AMap response", result.leg.isLiveAmapData)
             repo.close()
         } finally {
             tmpDir.deleteRecursively()

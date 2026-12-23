@@ -4,6 +4,9 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,17 +34,22 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tripmap.app.model.TransportMode
@@ -171,7 +179,15 @@ fun ActionOutlinePill(
     ) {
         Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(15.dp))
         Spacer(modifier = Modifier.width(4.dp))
-        Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = tint)
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = tint,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -192,10 +208,21 @@ fun GlassBottomModalSheet(
 ) {
     BackHandler(enabled = canDismiss, onBack = onDismiss)
 
+    val enterProgress = remember { Animatable(0f) }
+    val slideDistancePx = with(LocalDensity.current) { 42.dp.toPx() }
+    LaunchedEffect(Unit) {
+        enterProgress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing)
+        )
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.34f))
+            .drawBehind {
+                drawRect(Color.Black.copy(alpha = 0.34f * enterProgress.value))
+            }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -207,6 +234,10 @@ fun GlassBottomModalSheet(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
+                .graphicsLayer {
+                    alpha = enterProgress.value
+                    translationY = (1f - enterProgress.value) * slideDistancePx
+                }
                 .statusBarsPadding()
                 .padding(top = 48.dp)
                 .imePadding()
@@ -294,7 +325,8 @@ fun GlassPillInput(
     modifier: Modifier = Modifier,
     leadingIcon: ImageVector? = null,
     isLoading: Boolean = false,
-    singleLine: Boolean = true
+    singleLine: Boolean = true,
+    showClearButton: Boolean = true
 ) {
     val shape = RoundedCornerShape(16.dp)
     Row(
@@ -337,6 +369,22 @@ fun GlassPillInput(
         }
         if (isLoading) {
             CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.accentBlue)
+        } else if (showClearButton && value.isNotEmpty() && singleLine) {
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .background(palette.textPrimary.copy(alpha = 0.08f))
+                    .clickable { onValueChange("") },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "清空输入",
+                    tint = palette.textMuted,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
         }
     }
 }

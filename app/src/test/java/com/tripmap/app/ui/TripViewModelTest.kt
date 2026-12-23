@@ -19,7 +19,9 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -563,6 +565,172 @@ class TripViewModelTest {
             assertEquals(1, vm3.uiState.value.activeTrip.travelers.size)
             assertEquals("已移除成员「朋友」", vm3.uiState.value.statusBanner)
             vm3.onCleared()
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun deleteActiveRoutingTripResetsSpinnerAndSetMeetingPointDeduplicates() {
+        val tmpDir = Files.createTempDirectory("vm_test_del_routing_and_dedup").toFile()
+        try {
+            val repo = LocalTripRepository(tmpDir, buildWebServiceKey = "valid_web_key")
+            val gzGate = CompletableDeferred<Unit>()
+            val fakeClient = FakeRoutingClient().apply {
+                gateForCity = "广州" to gzGate
+            }
+            val vm = createTestViewModel(repo, fakeClient)
+            val gzTripId = vm.uiState.value.activeTrip.id
+            assertTrue(vm.uiState.value.isRouting)
+
+            // Create a blank Shenzhen trip, then switch back to Guangzhou so Guangzhou is active & mid-routing
+            vm.createNewTrip("深圳空行程", "深圳")
+            val blankSzId = vm.uiState.value.activeTrip.id
+            vm.selectTrip(gzTripId)
+            assertTrue(vm.uiState.value.isRouting)
+
+            // Delete the actively-routing Guangzhou trip -> switches to blank Shenzhen trip and must clear isRouting!
+            vm.deleteTrip(gzTripId)
+            assertEquals(blankSzId, vm.uiState.value.activeTrip.id)
+            assertFalse("Deleting active mid-routing trip must stop loading spinner", vm.uiState.value.isRouting)
+            gzGate.complete(Unit)
+
+            // Verify setMeetingPoint deduplication & idempotency AND preservation of Stop 1 -> Stop 2 sharedLegModes
+            val szPresets = GuangzhouDemoData.presetsForCity("深圳")
+            vm.setInitialOrigin(szPresets[0]) // 深圳北站
+            vm.addOrUpdateTraveler(null, "同伴", szPresets[1], TransportMode.TRANSIT, 0xFF2563EB, 9 * 60 + 30) // 福田站
+            vm.setMeetingPoint(szPresets[1], stayMinutes = 0, note = "福田站碰头")
+            vm.addStop(szPresets[2], stayMinutes = 90) // 南头古城
+            vm.addStop(szPresets[3], stayMinutes = 120) // 深圳湾公园
+            assertEquals(listOf("福田站", "南头古城", "深圳湾公园"), vm.uiState.value.activeTrip.stops.map { it.name })
+
+            val stopAId = vm.uiState.value.activeTrip.stops[1].id
+            val stopBId = vm.uiState.value.activeTrip.stops[2].id
+            vm.setSharedLegMode(stopAId, stopBId, TransportMode.DRIVING)
+            assertEquals(TransportMode.DRIVING, vm.uiState.value.activeTrip.sharedLegModes["$stopAId->$stopBId"])
+
+            // Replacing meet point with existing Stop 1 (南头古城) must deduplicate consecutive stops AND preserve A->B DRIVING!
+            vm.setMeetingPoint(szPresets[2], stayMinutes = 90, note = "改到南头古城碰头")
+            assertEquals(listOf("南头古城", "深圳湾公园"), vm.uiState.value.activeTrip.stops.map { it.name })
+            val newStopAId = vm.uiState.value.activeTrip.stops[0].id
+            val newStopBId = vm.uiState.value.activeTrip.stops[1].id
+            assertEquals(
+                "Promoting Stop 1 to meeting point must preserve Stop 1 -> Stop 2 transport mode",
+                TransportMode.DRIVING,
+                vm.uiState.value.activeTrip.sharedLegModes["$newStopAId->$newStopBId"]
+            )
+
+            // Prepending a 0-min meetup point that already appears later in stops must deduplicate it
+            vm.addStop(szPresets[0], stayMinutes = 60) // [南头古城, 深圳湾公园, 深圳北站]
+            vm.setMeetingPoint(szPresets[0], stayMinutes = 0, note = "先在深圳北站碰头")
+            assertEquals(listOf("深圳北站", "南头古城", "深圳湾公园"), vm.uiState.value.activeTrip.stops.map { it.name })
+
+            // Calling setMeetingPoint again with same Stop 0 & same params must be a clean no-op
+            val approachKey = vm.uiState.value.activeTrip.approachLegKey(
+                vm.uiState.value.activeTrip.travelers.first().id,
+                vm.uiState.value.activeTrip.stops.first().id
+            )
+            vm.selectTransitOption(approachKey, 1)
+            assertEquals(1, vm.uiState.value.activeTrip.selectedOptionIndices[approachKey])
+            vm.setMeetingPoint(szPresets[0], stayMinutes = 0, note = "先在深圳北站碰头")
+            assertEquals(1, vm.uiState.value.activeTrip.selectedOptionIndices[approachKey])
+
+            vm.onCleared()
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun zeroDistanceOriginMeetupDoesNotMaskInvalidAmapKeyError() = runBlocking {
+        val tmpDir = Files.createTempDirectory("vm_test_zero_leg_error_mask").toFile()
+        try {
+            val repo = LocalTripRepository(tmpDir, buildWebServiceKey = "wrong_android_key")
+            val errMsg = AmapWebServiceClient.mapAmapErrorMessage("10009", "USERKEY_PLAT_NOMATCH")
+            val realClient = AmapWebServiceClient(repo)
+            val hybridClient = object : RoutingClient {
+                override suspend fun computeLeg(
+                    legId: String,
+                    legType: LegType,
+                    travelerId: String?,
+                    fromName: String,
+                    fromPoint: LatLngPoint,
+                    toName: String,
+                    toPoint: LatLngPoint,
+                    mode: TransportMode,
+                    city: String,
+                    webServiceKey: String,
+                    forceRefresh: Boolean
+                ): RouteFetchResult {
+                    // Use real AmapWebServiceClient for 0m short-circuit; simulate 10009 failure for non-zero legs
+                    if (fromPoint == toPoint) {
+                        return realClient.computeLeg(
+                            legId, legType, travelerId, fromName, fromPoint, toName, toPoint,
+                            mode, city, webServiceKey, forceRefresh
+                        )
+                    }
+                    val degraded = realClient.buildSimulatedRoute(
+                        legId, legType, travelerId, fromName, fromPoint, toName, toPoint, mode, city
+                    )
+                    return RouteFetchResult(leg = degraded, liveErrorMessage = errMsg)
+                }
+
+                override suspend fun searchPoi(keyword: String, city: String, webServiceKey: String): PoiSearchResult {
+                    return PoiSearchResult(emptyList(), errMsg)
+                }
+            }
+
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+            val vm = TripViewModel(
+                repository = repo,
+                routingClient = hybridClient,
+                ioDispatcher = Dispatchers.Unconfined,
+                customScope = scope,
+                poiDebounceMs = 0L
+            )
+
+            vm.createNewTrip("同起点汇合报错测试", "广州")
+            val south = GuangzhouDemoData.guangzhouPoiPresets.first { it.id == "gz_south_station" }
+            val east = GuangzhouDemoData.guangzhouPoiPresets.first { it.id == "gz_east_station" }
+            val chen = GuangzhouDemoData.guangzhouPoiPresets.first { it.id == "gz_chenjiaci" }
+
+            vm.setInitialOrigin(south)
+            vm.addOrUpdateTraveler(null, "朋友", east, TransportMode.TRANSIT, 0xFF2563EB, 9 * 60 + 30)
+            // Meet right at Friend's origin (0m zeroLeg) then travel to Chen Clan Academy
+            vm.setMeetingPoint(east, stayMinutes = 0, note = "去朋友起点汇合")
+            vm.addStop(chen, stayMinutes = 90)
+
+            // Wait for realClient.computeLeg's Dispatchers.IO hop to complete
+            withTimeout(3000L) {
+                while (vm.uiState.value.isRouting || vm.uiState.value.legsById.size < 3) {
+                    delay(10L)
+                }
+            }
+
+            val state = vm.uiState.value
+            val zeroLegs = state.legsById.values.filter { it.distanceMeters == 0 && it.durationSec == 0 }
+            val realLegs = state.legsById.values.filter { it.distanceMeters > 0 || it.durationSec > 0 }
+            assertEquals("Expected 1 zero-distance origin meetup leg", 1, zeroLegs.size)
+            assertEquals("Expected 2 real non-zero legs (approach + shared)", 2, realLegs.size)
+            assertTrue("No leg (including 0m short-circuit) may report isLiveAmapData=true", state.legsById.values.none { it.isLiveAmapData })
+            assertEquals(errMsg, state.lastRoutingError)
+            assertEquals(errMsg, state.statusBanner)
+
+            // Verify day/night theme toggles cleanly both ways and persists across restarts
+            assertFalse(vm.uiState.value.isDarkMap)
+            vm.toggleDarkMap()
+            assertTrue(vm.uiState.value.isDarkMap)
+            vm.toggleDarkMap()
+            assertFalse(vm.uiState.value.isDarkMap)
+            vm.toggleDarkMap()
+            assertTrue(vm.uiState.value.isDarkMap)
+            repo.awaitPendingWritesForTest()
+
+            vm.onCleared()
+
+            val reloadedRepo = LocalTripRepository(tmpDir, buildWebServiceKey = "wrong_android_key")
+            assertTrue(reloadedRepo.loadAppState().isDarkMap)
+            reloadedRepo.close()
         } finally {
             tmpDir.deleteRecursively()
         }

@@ -260,7 +260,7 @@ class TripViewModel(
                 showCreateTripPrompt = false,
                 poiResults = GuangzhouDemoData.presetsForCity(newTrip.city),
                 schedule = ScheduleCalculator.calculate(newTrip, emptyMap()),
-                statusBanner = "已创建新行程「${newTrip.title}」，请添加同行成员与汇合点"
+                statusBanner = "已创建新行程「${newTrip.title}」，先设置出发起点吧"
             )
         }
         recomputeMissingLegs(forceRefresh = false)
@@ -356,6 +356,10 @@ class TripViewModel(
         }
 
         val nextActive = remaining.firstOrNull { it.id == appState.activeTripId } ?: remaining.first()
+        if (deletingActive) {
+            routingJob?.cancel()
+            routingGeneration++
+        }
         _uiState.update { state ->
             if (deletingActive) {
                 state.copy(
@@ -365,6 +369,7 @@ class TripViewModel(
                     selectedTravelerId = null,
                     selectedLegId = null,
                     lastRoutingError = null,
+                    isRouting = false,
                     showCreateTripPrompt = false,
                     poiResults = GuangzhouDemoData.presetsForCity(nextActive.city),
                     schedule = ScheduleCalculator.calculate(nextActive, emptyMap()),
@@ -378,7 +383,7 @@ class TripViewModel(
                 )
             }
         }
-        if (deletingActive && nextActive.stops.isNotEmpty() && nextActive.travelers.isNotEmpty()) {
+        if (deletingActive && nextActive.stops.isNotEmpty()) {
             recomputeMissingLegs(forceRefresh = false)
         }
     }
@@ -595,23 +600,73 @@ class TripViewModel(
                 trip.copy(stops = listOf(meetStop))
             } else {
                 val first = trip.stops.first()
+                // Idempotent when selecting the exact same spot as current Stop 0: keep legs & selected options intact
+                if (ScheduleCalculator.isSameSpot(first.point, first.name, place.point, place.name)) {
+                    val updatedFirst = first.copy(
+                        stayMinutes = clampedStay,
+                        note = cleanNote.ifEmpty { first.note }
+                    )
+                    return@updateActiveTrip if (updatedFirst == first) trip
+                    else trip.copy(stops = listOf(updatedFirst) + trip.stops.drop(1))
+                }
+
                 val firstWasPureMeetup = first.stayMinutes == 0 ||
                     trip.travelers.any { t ->
                         ScheduleCalculator.isSameSpot(t.origin.point, t.origin.name, first.point, first.name)
                     }
 
                 if (firstWasPureMeetup || clampedStay > 0) {
-                    val replacedFirst = first.copy(
-                        name = place.name.ifBlank { first.name },
-                        address = place.address.ifBlank { first.address },
-                        point = place.point,
-                        stayMinutes = clampedStay,
-                        note = cleanNote
-                    )
-                    trip.copy(
-                        stops = listOf(replacedFirst) + trip.stops.drop(1),
-                        selectedOptionIndices = trip.selectedOptionIndices.filterKeys { !it.contains(first.id) }
-                    )
+                    val tailStops = trip.stops.drop(1)
+                    val matchedNext = tailStops.firstOrNull()?.takeIf {
+                        ScheduleCalculator.isSameSpot(it.point, it.name, place.point, place.name)
+                    }
+
+                    if (matchedNext != null) {
+                        // Reuse Stop 1's ID so existing sharedLegModes & options for Stop 1 -> Stop 2 stay intact
+                        val promotedFirst = matchedNext.copy(
+                            name = place.name.ifBlank { matchedNext.name },
+                            address = place.address.ifBlank { matchedNext.address },
+                            point = place.point,
+                            stayMinutes = clampedStay,
+                            note = cleanNote
+                        )
+                        val remainingTail = tailStops.drop(1)
+                        val extraDupIds = remainingTail
+                            .filter { ScheduleCalculator.isSameSpot(it.point, it.name, promotedFirst.point, promotedFirst.name) }
+                            .mapTo(hashSetOf()) { it.id }
+                        val finalTail = remainingTail.filterNot { it.id in extraDupIds }
+                        val prunedIds = extraDupIds + first.id
+                        trip.copy(
+                            stops = listOf(promotedFirst) + finalTail,
+                            sharedLegModes = trip.sharedLegModes.filterKeys { key ->
+                                prunedIds.none { id -> key.contains(id) }
+                            },
+                            selectedOptionIndices = trip.selectedOptionIndices.filterKeys { key ->
+                                prunedIds.none { id -> key.contains(id) } && !key.startsWith("approach:")
+                            }
+                        )
+                    } else {
+                        val replacedFirst = first.copy(
+                            name = place.name.ifBlank { first.name },
+                            address = place.address.ifBlank { first.address },
+                            point = place.point,
+                            stayMinutes = clampedStay,
+                            note = cleanNote
+                        )
+                        val extraDupIds = tailStops
+                            .filter { ScheduleCalculator.isSameSpot(it.point, it.name, replacedFirst.point, replacedFirst.name) }
+                            .mapTo(hashSetOf()) { it.id }
+                        val finalTail = tailStops.filterNot { it.id in extraDupIds }
+                        trip.copy(
+                            stops = listOf(replacedFirst) + finalTail,
+                            sharedLegModes = if (extraDupIds.isNotEmpty()) {
+                                trip.sharedLegModes.filterKeys { key -> extraDupIds.none { id -> key.contains(id) } }
+                            } else trip.sharedLegModes,
+                            selectedOptionIndices = trip.selectedOptionIndices.filterKeys { key ->
+                                !key.contains(first.id) && extraDupIds.none { id -> key.contains(id) }
+                            }
+                        )
+                    }
                 } else {
                     val prepended = TripStop(
                         id = newMeetStopId,
@@ -621,7 +676,19 @@ class TripViewModel(
                         stayMinutes = 0,
                         note = cleanNote
                     )
-                    trip.copy(stops = listOf(prepended) + trip.stops)
+                    val duplicateIds = trip.stops
+                        .filter { ScheduleCalculator.isSameSpot(it.point, it.name, place.point, place.name) }
+                        .mapTo(hashSetOf()) { it.id }
+                    val dedupedExisting = trip.stops.filterNot { it.id in duplicateIds }
+                    trip.copy(
+                        stops = listOf(prepended) + dedupedExisting,
+                        sharedLegModes = if (duplicateIds.isNotEmpty()) {
+                            trip.sharedLegModes.filterKeys { key -> duplicateIds.none { id -> key.contains(id) } }
+                        } else trip.sharedLegModes,
+                        selectedOptionIndices = if (duplicateIds.isNotEmpty()) {
+                            trip.selectedOptionIndices.filterKeys { key -> duplicateIds.none { id -> key.contains(id) } }
+                        } else trip.selectedOptionIndices
+                    )
                 }
             }
         }
@@ -726,6 +793,8 @@ class TripViewModel(
                     hasInitializedUserTrips = true
                 )
             }
+            routingJob?.cancel()
+            routingGeneration++
             _uiState.update {
                 it.copy(
                     trips = appState.trips,
@@ -734,6 +803,7 @@ class TripViewModel(
                     selectedTravelerId = null,
                     selectedLegId = null,
                     lastRoutingError = null,
+                    isRouting = false,
                     showCreateTripPrompt = false,
                     poiResults = GuangzhouDemoData.presetsForCity(imported.city),
                     schedule = ScheduleCalculator.calculate(imported, emptyMap()),
@@ -992,10 +1062,11 @@ class TripViewModel(
                         leg
                     }
                 }
+                val realComputedLegs = computedLegs.values.filter { it.distanceMeters > 0 || it.durationSec > 0 }
                 val updatedError = when {
                     key.isBlank() -> null
                     batchError != null -> batchError
-                    computedLegs.isNotEmpty() && computedLegs.values.any { it.isLiveAmapData } -> null
+                    realComputedLegs.any { it.isLiveAmapData } -> null
                     else -> state.lastRoutingError
                 }
                 state.copy(

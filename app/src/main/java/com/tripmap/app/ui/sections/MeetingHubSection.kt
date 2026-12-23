@@ -24,6 +24,11 @@ import androidx.compose.material.icons.rounded.Place
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -36,6 +41,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import com.tripmap.app.engine.ScheduleCalculator
 import com.tripmap.app.engine.TravelerSchedule
 import com.tripmap.app.engine.TripScheduleResult
@@ -141,14 +147,14 @@ fun MeetingHubSection(
                 }
             }
 
-            if (isMultiTraveler) {
+            if (trip.travelers.isNotEmpty() && (isMultiTraveler || trip.stops.isNotEmpty())) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "时间调度方式",
+                        text = if (isMultiTraveler) "时间调度方式" else "时间计算方式",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         color = palette.textSecondary
@@ -159,14 +165,19 @@ fun MeetingHubSection(
                         onSelect = { idx ->
                             onChangeTimeMode(if (idx == 0) TimeScheduleMode.BACKWARD else TimeScheduleMode.FORWARD)
                         },
-                        modifier = Modifier.width(152.dp),
+                        modifier = Modifier.width(156.dp),
                         height = 30.dp,
                         cornerRadius = 15.dp,
                         activeTint = palette.accentBlue,
                         isDark = palette.isDark
                     ) { mode, selected ->
+                        val modeLabel = when {
+                            isMultiTraveler -> mode.label
+                            mode == TimeScheduleMode.BACKWARD -> "按到达算"
+                            else -> "按出发算"
+                        }
                         Text(
-                            text = mode.label,
+                            text = modeLabel,
                             fontSize = 11.5.sp,
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                             color = if (selected) {
@@ -208,7 +219,7 @@ fun MeetingHubSection(
                             style = TextStyle(fontFeatureSettings = "tnum")
                         )
                         Text(
-                            text = if (isMultiTraveler) "碰头" else "到达首站",
+                            text = if (isMultiTraveler) "碰头" else "到首站",
                             fontSize = 11.5.sp,
                             color = palette.textSecondary,
                             maxLines = 1,
@@ -218,9 +229,11 @@ fun MeetingHubSection(
                     Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                         SoftActionChip("-15m", palette) { onAdjustMeetTime(-15) }
                         SoftActionChip("+15m", palette) { onAdjustMeetTime(+15) }
-                        SoftActionChip("缓冲${trip.bufferMinutes}m", palette) {
-                            val nextBuffer = if (trip.bufferMinutes >= 15) 0 else trip.bufferMinutes + 5
-                            onAdjustBuffer(nextBuffer - trip.bufferMinutes)
+                        if (isMultiTraveler) {
+                            SoftActionChip("缓冲${trip.bufferMinutes}m", palette) {
+                                val nextBuffer = if (trip.bufferMinutes >= 15) 0 else trip.bufferMinutes + 5
+                                onAdjustBuffer(nextBuffer - trip.bufferMinutes)
+                            }
                         }
                     }
                 }
@@ -501,6 +514,14 @@ private fun TravelerGlassRow(
     val haptic = LocalHapticFeedback.current
     val tColor = Color(item.traveler.colorHex)
     val shape = RoundedCornerShape(18.dp)
+    var confirmingDelete by remember(item.traveler.id) { mutableStateOf(false) }
+
+    LaunchedEffect(confirmingDelete) {
+        if (confirmingDelete) {
+            delay(3200)
+            confirmingDelete = false
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -511,7 +532,15 @@ private fun TravelerGlassRow(
                 else Color.White.copy(alpha = 0.62f)
             )
             .border(0.8.dp, tColor.copy(alpha = 0.28f), shape)
-            .clickable { onOpenDetail() }
+            .clickable {
+                if (confirmingDelete) {
+                    confirmingDelete = false
+                } else if (item.leg != null && !item.isAtOriginMeetPoint) {
+                    onOpenDetail()
+                } else {
+                    onEdit()
+                }
+            }
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -555,40 +584,65 @@ private fun TravelerGlassRow(
                             fontWeight = FontWeight.Bold,
                             color = palette.textPrimary,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
-                        Box(
-                            modifier = Modifier
-                                .size(26.dp)
-                                .clip(CircleShape)
-                                .background(palette.textPrimary.copy(alpha = 0.06f))
-                                .clickable { onEdit() },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Edit,
-                                contentDescription = "编辑成员与起点",
-                                tint = palette.textSecondary,
-                                modifier = Modifier.size(13.5.dp)
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(26.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFFEF4444).copy(alpha = if (palette.isDark) 0.22f else 0.11f))
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onRemove()
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = TripIcons.DeleteOutline,
-                                contentDescription = "删除同伴",
-                                tint = Color(0xFFEF4444),
-                                modifier = Modifier.size(14.dp)
-                            )
+                        if (confirmingDelete) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(Color(0xFFEF4444))
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        confirmingDelete = false
+                                        onRemove()
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "确认删除",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.textPrimary.copy(alpha = 0.06f))
+                                    .clickable { onEdit() },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Edit,
+                                    contentDescription = "编辑成员与起点",
+                                    tint = palette.textSecondary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFFEF4444).copy(alpha = if (palette.isDark) 0.22f else 0.11f))
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        confirmingDelete = true
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = TripIcons.DeleteOutline,
+                                    contentDescription = "删除同伴",
+                                    tint = Color(0xFFEF4444),
+                                    modifier = Modifier.size(15.5.dp)
+                                )
+                            }
                         }
                     }
                     Text(
@@ -671,68 +725,97 @@ private fun TravelerGlassRow(
         }
 
         if (item.isAtOriginMeetPoint && hasMeetPoint) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "📍 同伴来此起点与 ${item.traveler.name} 汇合后一起出发",
+                    text = if (isMultiTraveler) {
+                        "📍 同伴来此起点与 ${item.traveler.name} 汇合后一起出发"
+                    } else {
+                        "📍 起点即首站，从此处直接开始行程"
+                    },
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = palette.accentEmerald,
                     modifier = Modifier
+                        .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
                         .background(palette.accentEmerald.copy(alpha = 0.12f))
-                        .padding(horizontal = 9.dp, vertical = 5.dp)
+                        .padding(horizontal = 9.dp, vertical = 6.dp)
                 )
                 if (timeMode == TimeScheduleMode.FORWARD) {
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        SoftActionChip("-", palette) { onAdjustDepart(-15) }
                         Text(
-                            text = "${ScheduleCalculator.formatMinuteOfDay(item.departMinute)}就绪",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.textPrimary,
-                            style = TextStyle(fontFeatureSettings = "tnum")
+                            text = if (isMultiTraveler) "就绪时间" else "出发时间",
+                            fontSize = 11.5.sp,
+                            color = palette.textSecondary
                         )
-                        SoftActionChip("+", palette) { onAdjustDepart(15) }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            SoftActionChip("-15m", palette) { onAdjustDepart(-15) }
+                            Text(
+                                text = ScheduleCalculator.formatMinuteOfDay(item.departMinute),
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = palette.textPrimary,
+                                maxLines = 1,
+                                softWrap = false,
+                                style = TextStyle(fontFeatureSettings = "tnum")
+                            )
+                            SoftActionChip("+15m", palette) { onAdjustDepart(15) }
+                        }
                     }
                 }
             }
         } else {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TransportModeLens(
-                    selected = item.traveler.mode,
-                    accentColor = tColor,
-                    isDark = palette.isDark,
-                    onSelect = onSelectMode
-                )
-
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (timeMode == TimeScheduleMode.FORWARD) {
-                        SoftActionChip("-", palette) { onAdjustDepart(-15) }
-                        Text(
-                            text = "${ScheduleCalculator.formatMinuteOfDay(item.departMinute)}发",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.textPrimary,
-                            style = TextStyle(fontFeatureSettings = "tnum")
-                        )
-                        SoftActionChip("+", palette) { onAdjustDepart(15) }
-                    }
+                    TransportModeLens(
+                        selected = item.traveler.mode,
+                        accentColor = tColor,
+                        isDark = palette.isDark,
+                        onSelect = onSelectMode
+                    )
                     if (item.leg != null) {
                         NavPillButton(color = tColor, onClick = onLaunchNav)
+                    }
+                }
+
+                if (timeMode == TimeScheduleMode.FORWARD && (hasMeetPoint || isMultiTraveler)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "出发时间",
+                            fontSize = 11.5.sp,
+                            color = palette.textSecondary
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            SoftActionChip("-15m", palette) { onAdjustDepart(-15) }
+                            Text(
+                                text = ScheduleCalculator.formatMinuteOfDay(item.departMinute),
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = palette.textPrimary,
+                                maxLines = 1,
+                                softWrap = false,
+                                style = TextStyle(fontFeatureSettings = "tnum")
+                            )
+                            SoftActionChip("+15m", palette) { onAdjustDepart(15) }
+                        }
                     }
                 }
             }
