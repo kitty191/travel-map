@@ -97,6 +97,49 @@ class AmapWebServiceClient(
         forceRefresh: Boolean
     ): RouteFetchResult = withContext(Dispatchers.IO) {
         val hasLiveKey = webServiceKey.isNotBlank()
+        val straightMeters = haversineMeters(fromPoint, toPoint)
+        val sameNamedSpot = fromName.trim().isNotEmpty() &&
+            fromName.trim() == toName.trim() &&
+            straightMeters <= 220.0
+
+        // Same-origin / already-at-meeting-point short-circuit:
+        // When Traveler A meets Traveler B right at Traveler B's origin, Traveler B is already at
+        // the meeting point (0m / 0s). Calling AMap direction API with origin == destination fails
+        // with status=0 / empty routes, so return a clean zero-duration leg immediately.
+        if (straightMeters <= 80.0 || sameNamedSpot) {
+            val zeroLeg = ComputedLeg(
+                id = legId,
+                legType = legType,
+                travelerId = travelerId,
+                fromName = fromName,
+                fromPoint = fromPoint,
+                toName = toName,
+                toPoint = toPoint,
+                mode = mode,
+                durationSec = 0,
+                distanceMeters = 0,
+                costYuan = 0.0,
+                summary = if (legType == LegType.APPROACH) "已在汇合点 · 原地等候" else "同地点无需换乘",
+                polyline = listOf(fromPoint, toPoint),
+                steps = listOf(
+                    RouteStep(
+                        instruction = if (legType == LegType.APPROACH) {
+                            "当前起点即为汇合点，原地等候同伴即可"
+                        } else {
+                            "起终点位置相同，无需额外换乘"
+                        },
+                        modeHint = "原地",
+                        distanceMeters = 0,
+                        durationSec = 0
+                    )
+                ),
+                transitOptions = emptyList(),
+                selectedOptionIndex = 0,
+                isLiveAmapData = hasLiveKey
+            )
+            return@withContext RouteFetchResult(leg = zeroLeg, liveErrorMessage = null)
+        }
+
         val cacheKey = buildCacheKey(fromPoint, toPoint, mode, isLive = true)
 
         if (hasLiveKey && !forceRefresh) {
@@ -136,6 +179,30 @@ class AmapWebServiceClient(
                     return@withContext RouteFetchResult(leg = outcome.value, liveErrorMessage = null)
                 }
                 is LiveApiOutcome.Failure -> {
+                    // For short-distance transit (< 1.2 km), AMap transit API often returns no bus/metro
+                    // plans because walking directly is faster. Gracefully fall back to live walking route.
+                    if (mode == TransportMode.TRANSIT && straightMeters < 1200.0) {
+                        val walkOutcome = fetchLiveAmapRoute(
+                            legId = legId,
+                            legType = legType,
+                            travelerId = travelerId,
+                            fromName = fromName,
+                            fromPoint = fromPoint,
+                            toName = toName,
+                            toPoint = toPoint,
+                            mode = TransportMode.WALKING,
+                            city = city,
+                            key = webServiceKey
+                        )
+                        if (walkOutcome is LiveApiOutcome.Success) {
+                            val adapted = walkOutcome.value.copy(
+                                mode = TransportMode.TRANSIT,
+                                summary = "距离较近 · 步行直达"
+                            )
+                            repository.putCachedRoute(cacheKey, adapted)
+                            return@withContext RouteFetchResult(leg = adapted, liveErrorMessage = null)
+                        }
+                    }
                     errorMessage = outcome.userMessage
                 }
             }

@@ -118,7 +118,7 @@ object TripShareCodec {
             stops = trip.stops.map { s ->
                 s.copy(
                     name = s.name.trim().take(40).ifEmpty { "未命名景点" },
-                    stayMinutes = s.stayMinutes.coerceIn(15, 480)
+                    stayMinutes = s.stayMinutes.coerceIn(0, 480)
                 )
             }
         )

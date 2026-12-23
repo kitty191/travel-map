@@ -12,8 +12,10 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -52,6 +54,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -116,23 +119,141 @@ fun PoiPickerSheet(
     isSearching: Boolean,
     onQueryChange: (String) -> Unit,
     onDismiss: () -> Unit,
-    onSelectPlace: (PoiPlace) -> Unit
+    onSelectPlace: (PoiPlace) -> Unit,
+    isPickingMeetPoint: Boolean = false,
+    travelers: List<Traveler> = emptyList(),
+    onSelectMeetPoint: ((place: PoiPlace, stayMinutes: Int, note: String) -> Unit)? = null
 ) {
     var query by rememberSaveable { mutableStateOf("") }
+    var meetAndDepartImmediately by rememberSaveable { mutableStateOf(true) }
 
     GlassBottomModalSheet(
         title = title,
-        subtitle = "搜索 $city 及周边景点、美食、车站或地铁口",
+        subtitle = if (isPickingMeetPoint) {
+            "可直接选某位同伴的起点碰头（碰头即走），也可约在车站或首站景点"
+        } else {
+            "搜索 $city 及周边景点、美食、车站或地铁口"
+        },
         palette = palette,
         onDismiss = onDismiss
     ) {
+        if (isPickingMeetPoint && travelers.isNotEmpty() && onSelectMeetPoint != null) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "一键去同行人的起点汇合（汇合后一起去景点）：",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textSecondary
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    travelers.forEach { t ->
+                        val tColor = Color(t.colorHex)
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(tColor.copy(alpha = if (palette.isDark) 0.20f else 0.11f))
+                                .border(0.8.dp, tColor.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                                .clickable {
+                                    onSelectMeetPoint(t.origin, 0, "与${t.name}在此起点汇合后出发")
+                                }
+                                .padding(horizontal = 11.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .background(tColor),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = t.name.take(1),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White
+                                )
+                            }
+                            Column {
+                                Text(
+                                    text = "去 ${t.name} 的起点",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = palette.textPrimary
+                                )
+                                Text(
+                                    text = t.origin.name,
+                                    fontSize = 10.5.sp,
+                                    color = palette.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (isPickingMeetPoint && onSelectMeetPoint != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            if (meetAndDepartImmediately) palette.accentEmerald
+                            else palette.textPrimary.copy(alpha = 0.06f)
+                        )
+                        .clickable { meetAndDepartImmediately = true }
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "仅碰头即走（0分钟）",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (meetAndDepartImmediately) Color.White else palette.textSecondary
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            if (!meetAndDepartImmediately) palette.accentBlue
+                            else palette.textPrimary.copy(alpha = 0.06f)
+                        )
+                        .clickable { meetAndDepartImmediately = false }
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "在此游玩停留（1.5h）",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (!meetAndDepartImmediately) Color.White else palette.textSecondary
+                    )
+                }
+            }
+        }
+
         GlassPillInput(
             value = query,
             onValueChange = {
                 query = it
                 onQueryChange(it)
             },
-            placeholder = "输入关键词搜索地点...",
+            placeholder = if (isPickingMeetPoint) "或搜索其他汇合地点（地铁口/酒店/景点）..." else "输入关键词搜索地点...",
             palette = palette,
             leadingIcon = Icons.Rounded.Search,
             isLoading = isSearching
@@ -142,7 +263,7 @@ fun PoiPickerSheet(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 28.dp),
+                    .padding(vertical = 24.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -153,7 +274,7 @@ fun PoiPickerSheet(
             }
         } else {
             LazyColumn(
-                modifier = Modifier.heightIn(max = 380.dp),
+                modifier = Modifier.heightIn(max = 320.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(results, key = { it.id }) { place ->
@@ -162,7 +283,15 @@ fun PoiPickerSheet(
                         cornerRadius = 16.dp,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onSelectPlace(place) }
+                            .clickable {
+                                if (isPickingMeetPoint && onSelectMeetPoint != null) {
+                                    val stay = if (meetAndDepartImmediately) 0 else 90
+                                    val note = if (meetAndDepartImmediately) "全员在此碰头后出发" else "首站会合游玩"
+                                    onSelectMeetPoint(place, stay, note)
+                                } else {
+                                    onSelectPlace(place)
+                                }
+                            }
                     ) {
                         Row(
                             modifier = Modifier
@@ -270,12 +399,14 @@ fun StopEditorSheet(
                 }
             }
 
-            val stayText = if (stayMinutes >= 60) {
-                val h = stayMinutes / 60
-                val m = stayMinutes % 60
-                if (m == 0) "${h}小时" else "${h}小时${m}分"
-            } else {
-                "${stayMinutes}分钟"
+            val stayText = when {
+                stayMinutes <= 0 -> "碰头即走（0分钟停留）"
+                stayMinutes >= 60 -> {
+                    val h = stayMinutes / 60
+                    val m = stayMinutes % 60
+                    if (m == 0) "${h}小时" else "${h}小时${m}分"
+                }
+                else -> "${stayMinutes}分钟"
             }
             Text(
                 text = "预计停留时长：$stayText",
@@ -291,7 +422,14 @@ fun StopEditorSheet(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                listOf(30 to "30分", 60 to "1小时", 90 to "1.5h", 120 to "2小时", 180 to "3小时").forEach { (mins, label) ->
+                listOf(
+                    0 to "即走(0分)",
+                    30 to "30分",
+                    60 to "1小时",
+                    90 to "1.5h",
+                    120 to "2小时",
+                    180 to "3小时"
+                ).forEach { (mins, label) ->
                     val active = stayMinutes == mins
                     Box(
                         modifier = Modifier
@@ -311,8 +449,8 @@ fun StopEditorSheet(
                         )
                     }
                 }
-                SoftActionChip("-15m", palette) { stayMinutes = (stayMinutes - 15).coerceIn(15, 480) }
-                SoftActionChip("+15m", palette) { stayMinutes = (stayMinutes + 15).coerceIn(15, 480) }
+                SoftActionChip("-15m", palette) { stayMinutes = (stayMinutes - 15).coerceIn(0, 480) }
+                SoftActionChip("+15m", palette) { stayMinutes = (stayMinutes + 15).coerceIn(0, 480) }
             }
 
             GlassPillInput(
@@ -910,7 +1048,9 @@ private fun SwipeableTripRow(
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val coroutineScope = rememberCoroutineScope()
-    val revealPx = with(density) { 82.dp.toPx() }
+    val deleteButtonWidth = 74.dp
+    val gapWidth = 10.dp
+    val revealPx = with(density) { (deleteButtonWidth + gapWidth).toPx() }
     val offsetX = remember(trip.id) { Animatable(0f) }
 
     LaunchedEffect(isRevealed, isEditing, revealPx) {
@@ -922,37 +1062,49 @@ private fun SwipeableTripRow(
     }
 
     val shape = RoundedCornerShape(16.dp)
+    val revealProgress = (-offsetX.value / revealPx).coerceIn(0f, 1f)
+
+    // IntrinsicSize.Min lets the standalone Delete pill match the card height with a crisp 10dp gap
+    // (zero red background behind the card's rounded corners -> zero visual sticking / "粘连"!).
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(shape)
+            .height(IntrinsicSize.Min)
     ) {
-        if (!isEditing && offsetX.value < -0.5f) {
+        if (!isEditing && revealProgress > 0.02f) {
             Box(
                 modifier = Modifier
-                    .matchParentSize()
+                    .align(Alignment.CenterEnd)
+                    .width(deleteButtonWidth)
+                    .fillMaxHeight()
+                    .graphicsLayer {
+                        alpha = revealProgress
+                        val s = 0.86f + 0.14f * revealProgress
+                        scaleX = s
+                        scaleY = s
+                    }
+                    .clip(shape)
                     .background(Color(0xFFEF4444))
-                    .clickable {
+                    .clickable(enabled = revealProgress > 0.45f) {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         onDelete()
-                    }
-                    .padding(end = 20.dp),
-                contentAlignment = Alignment.CenterEnd
+                    },
+                contentAlignment = Alignment.Center
             ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Icon(
                         imageVector = TripIcons.DeleteOutline,
                         contentDescription = "删除行程",
                         tint = Color.White,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(19.dp)
                     )
                     Text(
                         text = "删除",
                         color = Color.White,
-                        fontSize = 11.5.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -1219,6 +1371,97 @@ fun SettingsSheet(
                 contentAlignment = Alignment.Center
             ) {
                 Text("保存并重新算路", color = Color.White, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+fun CreateTripPromptSheet(
+    defaultCity: String = "广州",
+    canDismiss: Boolean,
+    palette: GlassPalette,
+    onCreate: (title: String, city: String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var title by rememberSaveable { mutableStateOf("") }
+    var city by rememberSaveable(defaultCity) { mutableStateOf(defaultCity.ifBlank { "广州" }) }
+    val popularCities = remember { listOf("广州", "深圳", "上海", "北京", "杭州", "成都") }
+
+    GlassBottomModalSheet(
+        title = "创建新的旅行规划",
+        subtitle = "填写行程名称与目的地城市，开始添加同行人与汇合地点",
+        palette = palette,
+        canDismiss = canDismiss,
+        onDismiss = onDismiss
+    ) {
+        Column(
+            modifier = Modifier.verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = "选择或输入目的地城市：",
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.textSecondary
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                popularCities.forEach { presetCity ->
+                    val selected = city.trim() == presetCity
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                if (selected) palette.accentBlue
+                                else palette.textPrimary.copy(alpha = 0.06f)
+                            )
+                            .clickable { city = presetCity }
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                    ) {
+                        Text(
+                            text = presetCity,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (selected) Color.White else palette.textSecondary
+                        )
+                    }
+                }
+            }
+
+            GlassPillInput(
+                value = city,
+                onValueChange = { city = it },
+                placeholder = "输入任意城市（如：长沙 / 厦门 / 重庆 / 丽江）",
+                palette = palette
+            )
+
+            GlassPillInput(
+                value = title,
+                onValueChange = { title = it },
+                placeholder = "行程名称（如：周末广州双人游，留空自动命名）",
+                palette = palette
+            )
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Brush.horizontalGradient(listOf(Color(0xFF2563EB), Color(0xFF0EA5E9))))
+                    .clickable {
+                        val targetCity = city.trim().ifBlank { "广州" }
+                        val targetTitle = title.trim().ifBlank { "${targetCity}同行计划" }
+                        onCreate(targetTitle, targetCity)
+                    }
+                    .padding(vertical = 14.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("创建并开始规划", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
             }
         }
     }

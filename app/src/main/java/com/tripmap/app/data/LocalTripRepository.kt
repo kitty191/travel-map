@@ -26,7 +26,8 @@ data class LocalAppState(
     val customWebServiceKey: String = "",
     val forceDemoRouting: Boolean = false,
     val isDarkMap: Boolean = false,
-    val forceDemoMap: Boolean = false
+    val forceDemoMap: Boolean = false,
+    val hasInitializedUserTrips: Boolean = false
 )
 
 @Serializable
@@ -95,11 +96,20 @@ class LocalTripRepository(
             }
             return runCatching {
                 val loaded = json.decodeFromString<LocalAppState>(stateFile.readText(Charsets.UTF_8))
-                if (loaded.trips.isEmpty()) {
-                    val defaultTrip = GuangzhouDemoData.createDefaultGuangzhouTrip()
-                    loaded.copy(trips = listOf(defaultTrip), activeTripId = defaultTrip.id)
-                } else {
-                    loaded
+                when {
+                    loaded.trips.isNotEmpty() -> {
+                        val validActiveId = loaded.trips.firstOrNull { it.id == loaded.activeTripId }?.id
+                            ?: loaded.trips.first().id
+                        loaded.copy(activeTripId = validActiveId)
+                    }
+                    loaded.hasInitializedUserTrips -> {
+                        // User intentionally deleted all trips (including the default demo trip)
+                        loaded.copy(activeTripId = null)
+                    }
+                    else -> {
+                        val defaultTrip = GuangzhouDemoData.createDefaultGuangzhouTrip()
+                        loaded.copy(trips = listOf(defaultTrip), activeTripId = defaultTrip.id)
+                    }
                 }
             }.getOrElse {
                 val defaultTrip = GuangzhouDemoData.createDefaultGuangzhouTrip()

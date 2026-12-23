@@ -2,13 +2,18 @@ package com.tripmap.app.engine
 
 import androidx.compose.runtime.Immutable
 import com.tripmap.app.model.ComputedLeg
+import com.tripmap.app.model.LatLngPoint
 import com.tripmap.app.model.TimeScheduleMode
 import com.tripmap.app.model.TransportMode
 import com.tripmap.app.model.Traveler
 import com.tripmap.app.model.Trip
 import com.tripmap.app.model.TripStop
 import java.util.Locale
+import kotlin.math.atan2
 import kotlin.math.ceil
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 @Immutable
 data class TravelerSchedule(
@@ -18,7 +23,8 @@ data class TravelerSchedule(
     val arriveMinute: Int,
     val waitMinutes: Int,
     val isEarliest: Boolean,
-    val isLatest: Boolean
+    val isLatest: Boolean,
+    val isAtOriginMeetPoint: Boolean = false
 )
 
 @Immutable
@@ -47,6 +53,14 @@ data class TripScheduleResult(
 
 object ScheduleCalculator {
 
+    private data class RawTravelerTiming(
+        val traveler: Traveler,
+        val leg: ComputedLeg?,
+        val departMinute: Int,
+        val arriveMinute: Int,
+        val isAtOriginMeetPoint: Boolean
+    )
+
     fun calculate(trip: Trip, legsById: Map<String, ComputedLeg>): TripScheduleResult {
         val firstStop = trip.stops.firstOrNull()
         if (firstStop == null) {
@@ -68,40 +82,51 @@ object ScheduleCalculator {
         val rawTravelers = trip.travelers.map { traveler ->
             val key = trip.approachLegKey(traveler.id, firstStop.id)
             val leg = legsById[key]
-            val durationMin = leg?.let { ceil(it.durationSec / 60.0).toInt().coerceAtLeast(1) } ?: 25
+            val sameOriginAsMeet = isSameSpot(
+                traveler.origin.point,
+                traveler.origin.name,
+                firstStop.point,
+                firstStop.name
+            ) || (leg != null && leg.durationSec == 0 && leg.distanceMeters <= 80)
+
+            val durationMin = when {
+                sameOriginAsMeet -> 0
+                leg != null -> ceil(leg.durationSec / 60.0).toInt().coerceAtLeast(1)
+                else -> 25
+            }
             when (trip.timeMode) {
                 TimeScheduleMode.FORWARD -> {
                     val dep = traveler.departMinuteOfDay
                     val arr = dep + durationMin
-                    Triple(traveler, leg, dep to arr)
+                    RawTravelerTiming(traveler, leg, dep, arr, sameOriginAsMeet)
                 }
                 TimeScheduleMode.BACKWARD -> {
                     val arr = trip.targetMeetMinuteOfDay
-                    val dep = arr - durationMin - trip.bufferMinutes
-                    Triple(traveler, leg, dep to arr)
+                    val dep = if (sameOriginAsMeet) arr else arr - durationMin - trip.bufferMinutes
+                    RawTravelerTiming(traveler, leg, dep, arr, sameOriginAsMeet)
                 }
             }
         }
 
         val meetMinute = when (trip.timeMode) {
-            TimeScheduleMode.FORWARD -> rawTravelers.maxOfOrNull { it.third.second } ?: trip.targetMeetMinuteOfDay
+            TimeScheduleMode.FORWARD -> rawTravelers.maxOfOrNull { it.arriveMinute } ?: trip.targetMeetMinuteOfDay
             TimeScheduleMode.BACKWARD -> trip.targetMeetMinuteOfDay
         }
 
-        val minArrival = rawTravelers.minOfOrNull { it.third.second } ?: meetMinute
-        val maxArrival = rawTravelers.maxOfOrNull { it.third.second } ?: meetMinute
+        val minArrival = rawTravelers.minOfOrNull { it.arriveMinute } ?: meetMinute
+        val maxArrival = rawTravelers.maxOfOrNull { it.arriveMinute } ?: meetMinute
 
-        val travelerSchedules = rawTravelers.map { (traveler, leg, times) ->
-            val (dep, arr) = times
-            val wait = (meetMinute - arr).coerceAtLeast(0)
+        val travelerSchedules = rawTravelers.map { raw ->
+            val wait = (meetMinute - raw.arriveMinute).coerceAtLeast(0)
             TravelerSchedule(
-                traveler = traveler,
-                leg = leg,
-                departMinute = dep,
-                arriveMinute = arr,
+                traveler = raw.traveler,
+                leg = raw.leg,
+                departMinute = raw.departMinute,
+                arriveMinute = raw.arriveMinute,
                 waitMinutes = wait,
-                isEarliest = rawTravelers.size > 1 && arr == minArrival && wait > 0,
-                isLatest = rawTravelers.size > 1 && arr == maxArrival && maxArrival > minArrival
+                isEarliest = rawTravelers.size > 1 && raw.arriveMinute == minArrival && wait > 0,
+                isLatest = rawTravelers.size > 1 && raw.arriveMinute == maxArrival && maxArrival > minArrival,
+                isAtOriginMeetPoint = raw.isAtOriginMeetPoint
             )
         }
 
@@ -120,7 +145,11 @@ object ScheduleCalculator {
             }
 
             if (idx > 0) {
-                val travelMin = incomingLeg?.let { ceil(it.durationSec / 60.0).toInt().coerceAtLeast(1) } ?: 15
+                val travelMin = when {
+                    incomingLeg != null && incomingLeg.durationSec == 0 && incomingLeg.distanceMeters <= 80 -> 0
+                    incomingLeg != null -> ceil(incomingLeg.durationSec / 60.0).toInt().coerceAtLeast(1)
+                    else -> 15
+                }
                 currentArrive = stopSchedules[idx - 1].leaveMinute + travelMin
                 totalSharedDist += incomingLeg?.distanceMeters ?: 0
                 totalGroupCost += computeSharedGroupLegCost(incomingLeg, travelerCount)
@@ -138,7 +167,7 @@ object ScheduleCalculator {
             )
         }
 
-        val hasPendingLegs = travelerSchedules.any { it.leg == null } ||
+        val hasPendingLegs = travelerSchedules.any { !it.isAtOriginMeetPoint && it.leg == null } ||
             stopSchedules.drop(1).any { it.incomingLeg == null }
 
         return TripScheduleResult(
@@ -180,6 +209,7 @@ object ScheduleCalculator {
     }
 
     fun formatDurationMinutes(seconds: Int): String {
+        if (seconds <= 0) return "原地等候"
         val mins = ceil(seconds / 60.0).toInt().coerceAtLeast(1)
         return if (mins >= 60) {
             val h = mins / 60
@@ -196,5 +226,22 @@ object ScheduleCalculator {
         } else {
             "${meters} m"
         }
+    }
+
+    internal fun isSameSpot(
+        a: LatLngPoint,
+        aName: String,
+        b: LatLngPoint,
+        bName: String
+    ): Boolean {
+        val dLat = Math.toRadians(b.lat - a.lat)
+        val dLng = Math.toRadians(b.lng - a.lng)
+        val sinLat = sin(dLat / 2.0)
+        val sinLng = sin(dLng / 2.0)
+        val h = sinLat * sinLat +
+            cos(Math.toRadians(a.lat)) * cos(Math.toRadians(b.lat)) * sinLng * sinLng
+        val meters = 2.0 * 6_371_000.0 * atan2(sqrt(h), sqrt((1.0 - h).coerceAtLeast(0.0)))
+        if (meters <= 80.0) return true
+        return aName.trim().isNotEmpty() && aName.trim() == bName.trim() && meters <= 220.0
     }
 }

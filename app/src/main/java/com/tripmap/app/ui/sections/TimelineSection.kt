@@ -149,6 +149,7 @@ fun TimelineStopRow(
     isPendingTime: Boolean,
     isExpanded: Boolean,
     canDelete: Boolean,
+    isMultiTraveler: Boolean = true,
     onToggleExpand: () -> Unit,
     onSetStayMinutes: (Int) -> Unit,
     onAdjustStay: (Int) -> Unit,
@@ -233,7 +234,7 @@ fun TimelineStopRow(
                             )
                             if (isFirst) {
                                 Text(
-                                    text = "会合点",
+                                    text = if (isMultiTraveler) "汇合点" else "首站",
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = palette.accentRose,
@@ -267,19 +268,26 @@ fun TimelineStopRow(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        val stayLabel = if (stopSchedule.stop.stayMinutes >= 60) {
-                            val h = stopSchedule.stop.stayMinutes / 60
-                            val m = stopSchedule.stop.stayMinutes % 60
-                            if (m == 0) "${h}h" else "${h}h${m}m"
-                        } else "${stopSchedule.stop.stayMinutes}m"
+                        val isZeroStay = stopSchedule.stop.stayMinutes <= 0
+                        val badgeText = when {
+                            isZeroStay && isFirst -> "汇合即出发"
+                            isZeroStay -> "途经即走"
+                            stopSchedule.stop.stayMinutes >= 60 -> {
+                                val h = stopSchedule.stop.stayMinutes / 60
+                                val m = stopSchedule.stop.stayMinutes % 60
+                                if (m == 0) "玩 ${h}h" else "玩 ${h}h${m}m"
+                            }
+                            else -> "玩 ${stopSchedule.stop.stayMinutes}m"
+                        }
+                        val badgeColor = if (isZeroStay) palette.accentEmerald else palette.accentBlue
                         Text(
-                            text = "玩 $stayLabel",
+                            text = badgeText,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = palette.accentBlue,
+                            color = badgeColor,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(palette.accentBlue.copy(alpha = 0.12f))
+                                .background(badgeColor.copy(alpha = 0.14f))
                                 .padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                         Icon(
@@ -309,7 +317,14 @@ fun TimelineStopRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            listOf(30 to "30分", 60 to "1小时", 90 to "1.5h", 120 to "2小时", 180 to "3小时").forEach { (mins, text) ->
+                            listOf(
+                                0 to "即走(0分)",
+                                30 to "30分",
+                                60 to "1小时",
+                                90 to "1.5h",
+                                120 to "2小时",
+                                180 to "3小时"
+                            ).forEach { (mins, text) ->
                                 val active = stopSchedule.stop.stayMinutes == mins
                                 Box(
                                     modifier = Modifier

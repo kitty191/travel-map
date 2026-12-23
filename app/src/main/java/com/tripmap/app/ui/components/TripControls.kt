@@ -187,9 +187,10 @@ fun GlassBottomModalSheet(
     subtitle: String? = null,
     palette: GlassPalette,
     onDismiss: () -> Unit,
+    canDismiss: Boolean = true,
     content: @Composable () -> Unit
 ) {
-    BackHandler(onBack = onDismiss)
+    BackHandler(enabled = canDismiss, onBack = onDismiss)
 
     Box(
         modifier = Modifier
@@ -198,7 +199,7 @@ fun GlassBottomModalSheet(
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-                onClick = onDismiss
+                onClick = { if (canDismiss) onDismiss() }
             )
     ) {
         val shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
@@ -260,20 +261,22 @@ fun GlassBottomModalSheet(
                             )
                         }
                     }
-                    Box(
-                        modifier = Modifier
-                            .size(32.dp)
-                            .clip(CircleShape)
-                            .background(palette.textPrimary.copy(alpha = 0.08f))
-                            .clickable { onDismiss() },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "关闭",
-                            tint = palette.textSecondary,
-                            modifier = Modifier.size(18.dp)
-                        )
+                    if (canDismiss) {
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(palette.textPrimary.copy(alpha = 0.08f))
+                                .clickable { onDismiss() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "关闭",
+                                tint = palette.textSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
                 content()

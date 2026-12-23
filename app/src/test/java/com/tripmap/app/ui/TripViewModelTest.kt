@@ -270,10 +270,16 @@ class TripViewModelTest {
             assertEquals("广州", vm.uiState.value.activeTrip.city)
             assertTrue(vm.uiState.value.isRouting)
 
-            // User rapidly creates and switches to a Shenzhen trip (completes immediately)
+            // User rapidly creates and switches to a Shenzhen trip (blank trip cancels Guangzhou routing immediately)
             vm.createNewTrip("深圳快闪", "深圳")
             val szTripId = vm.uiState.value.activeTrip.id
             assertEquals("深圳", vm.uiState.value.activeTrip.city)
+            assertFalse(vm.uiState.value.isRouting)
+
+            // Add Shenzhen traveler + stop -> completes immediately without waiting on gzGate
+            val szPresets = GuangzhouDemoData.presetsForCity("深圳")
+            vm.addOrUpdateTraveler(null, "阿杰", szPresets[0], TransportMode.TRANSIT, 0xFF2563EB, 9 * 60 + 30)
+            vm.addStop(szPresets[2], stayMinutes = 90)
             assertFalse(vm.uiState.value.isRouting)
             assertTrue(vm.uiState.value.legsById.isNotEmpty())
 
@@ -480,7 +486,7 @@ class TripViewModelTest {
     }
 
     @Test
-    fun deleteSoleDefaultTripCreatesCleanBlankTripAndAllowsRemovingAllTravelers() {
+    fun deleteSoleDefaultTripPromptsNewTripCreationAndPersistsFriendOriginMeetupAcrossReopen() {
         val tmpDir = Files.createTempDirectory("vm_test_delete_sole_trip").toFile()
         try {
             val repo = LocalTripRepository(tmpDir, buildWebServiceKey = "")
@@ -488,37 +494,75 @@ class TripViewModelTest {
 
             val defaultTrip = vm.uiState.value.activeTrip
             assertEquals(1, vm.uiState.value.trips.size)
-            assertTrue(defaultTrip.travelers.isNotEmpty())
-            assertTrue(defaultTrip.stops.isNotEmpty())
+            assertFalse(vm.uiState.value.showCreateTripPrompt)
 
-            // Deleting the only default trip (Zhang San example) must succeed and produce a clean blank trip
+            // 1. Deleting the sole default example trip must empty saved trips and pop up CreateTripPromptSheet
             vm.deleteTrip(defaultTrip.id)
             repo.awaitPendingWritesForTest()
 
-            val afterDelete = vm.uiState.value
-            assertEquals(1, afterDelete.trips.size)
-            assertTrue(afterDelete.activeTrip.id != defaultTrip.id)
-            assertTrue(afterDelete.activeTrip.travelers.isEmpty())
-            assertTrue(afterDelete.activeTrip.stops.isEmpty())
-            assertTrue(afterDelete.legsById.isEmpty())
-
-            // Verify the blank trip persists on disk and does not resurrect Zhang San demo trip on reload
-            val verifyRepo = LocalTripRepository(tmpDir, buildWebServiceKey = "")
-            val reloaded = verifyRepo.loadAppState()
-            verifyRepo.close()
-            assertEquals(1, reloaded.trips.size)
-            assertEquals(afterDelete.activeTrip.id, reloaded.activeTripId)
-            assertTrue(reloaded.trips.first().travelers.isEmpty())
-
-            // Also verify adding then deleting the sole traveler is allowed
-            val origin = GuangzhouDemoData.guangzhouPoiPresets.first()
-            vm.addOrUpdateTraveler(null, "阿杰", origin, TransportMode.TRANSIT, 0xFF2563EB, 9 * 60)
-            assertEquals(1, vm.uiState.value.activeTrip.travelers.size)
-            val addedId = vm.uiState.value.activeTrip.travelers.first().id
-            vm.removeTraveler(addedId)
-            assertTrue(vm.uiState.value.activeTrip.travelers.isEmpty())
-
+            assertTrue(vm.uiState.value.trips.isEmpty())
+            assertTrue(vm.uiState.value.showCreateTripPrompt)
+            assertTrue(vm.uiState.value.legsById.isEmpty())
             vm.onCleared()
+
+            // 2. Reopening before creating a trip must NOT resurrect Zhang San and must keep prompting creation
+            val repo2 = LocalTripRepository(tmpDir, buildWebServiceKey = "")
+            val vm2 = createTestViewModel(repo2, FakeRoutingClient())
+            assertTrue(vm2.uiState.value.trips.isEmpty())
+            assertTrue(vm2.uiState.value.showCreateTripPrompt)
+
+            // 3. Create a brand-new trip -> must be clean blank (0 fake travelers, 0 fake stops)
+            vm2.createNewTrip("广州双人会合游", "广州")
+            assertFalse(vm2.uiState.value.showCreateTripPrompt)
+            assertEquals(1, vm2.uiState.value.trips.size)
+            assertEquals("广州双人会合游", vm2.uiState.value.activeTrip.title)
+            assertTrue(vm2.uiState.value.activeTrip.travelers.isEmpty())
+            assertTrue(vm2.uiState.value.activeTrip.stops.isEmpty())
+
+            // 4. First set initial origin in 1 tap, then add Person B, meet at Person B's origin (0m stay), then go to Chen Clan Academy
+            val southStation = GuangzhouDemoData.guangzhouPoiPresets.first { it.id == "gz_south_station" }
+            val friendHotel = GuangzhouDemoData.guangzhouPoiPresets.first { it.id == "gz_zhujiang_hotel" }
+            val chenClan = GuangzhouDemoData.guangzhouPoiPresets.first { it.id == "gz_chenjiaci" }
+
+            vm2.setInitialOrigin(southStation)
+            assertEquals(1, vm2.uiState.value.activeTrip.travelers.size)
+            assertEquals("我", vm2.uiState.value.activeTrip.travelers.first().name)
+            vm2.addOrUpdateTraveler(null, "朋友", friendHotel, TransportMode.TRANSIT, 0xFF2563EB, 9 * 60 + 30)
+            vm2.setMeetingPoint(place = friendHotel, stayMinutes = 0, note = "去朋友酒店汇合即出发")
+            vm2.addStop(place = chenClan, stayMinutes = 90)
+            repo2.awaitPendingWritesForTest()
+
+            val sched = vm2.uiState.value.schedule
+            val mySched = sched.travelerSchedules.first { it.traveler.name == "我" }
+            val friendSched = sched.travelerSchedules.first { it.traveler.name == "朋友" }
+            assertFalse(mySched.isAtOriginMeetPoint)
+            assertTrue(friendSched.isAtOriginMeetPoint)
+            // Target meet 10:30, buffer 5m: Friend is already at meet point (10:30, no buffer subtracted!), I depart at 10:30 - 30 - 5 = 09:55
+            assertEquals(10 * 60 + 30, friendSched.departMinute)
+            assertEquals(9 * 60 + 55, mySched.departMinute)
+            // Stop 0 (Friend's hotel) has 0 stay: arrive 10:30, leave 10:30 -> Stop 1 (Chen Clan) arrives 10:30 + 30 = 11:00
+            assertEquals(10 * 60 + 30, sched.stopSchedules[0].arriveMinute)
+            assertEquals(10 * 60 + 30, sched.stopSchedules[0].leaveMinute)
+            assertEquals(11 * 60, sched.stopSchedules[1].arriveMinute)
+
+            val savedTripId = vm2.uiState.value.activeTrip.id
+            vm2.onCleared()
+
+            // 5. Reopening the app next time must automatically restore the user's last trip without prompting creation
+            val repo3 = LocalTripRepository(tmpDir, buildWebServiceKey = "")
+            val vm3 = createTestViewModel(repo3, FakeRoutingClient())
+            assertFalse(vm3.uiState.value.showCreateTripPrompt)
+            assertEquals(savedTripId, vm3.uiState.value.activeTrip.id)
+            assertEquals("广州双人会合游", vm3.uiState.value.activeTrip.title)
+            assertEquals(2, vm3.uiState.value.activeTrip.travelers.size)
+            assertEquals(2, vm3.uiState.value.activeTrip.stops.size)
+
+            // 6. Removing companions directly (including down to 0) works cleanly with banner confirmation
+            val friendId = vm3.uiState.value.activeTrip.travelers.first { it.name == "朋友" }.id
+            vm3.removeTraveler(friendId)
+            assertEquals(1, vm3.uiState.value.activeTrip.travelers.size)
+            assertEquals("已移除成员「朋友」", vm3.uiState.value.statusBanner)
+            vm3.onCleared()
         } finally {
             tmpDir.deleteRecursively()
         }

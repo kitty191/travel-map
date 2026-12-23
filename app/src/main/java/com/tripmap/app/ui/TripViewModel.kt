@@ -57,6 +57,7 @@ data class TripUiState(
     val lastRoutingError: String? = null,
     val poiResults: List<PoiPlace> = GuangzhouDemoData.guangzhouPoiPresets,
     val isSearchingPoi: Boolean = false,
+    val showCreateTripPrompt: Boolean = false,
     val statusBanner: String? = null
 )
 
@@ -110,8 +111,12 @@ class TripViewModel(
                 repository.saveAppState(merged)
             }
 
-            val active = merged.trips.firstOrNull { it.id == merged.activeTripId }
-                ?: merged.trips.first()
+            val noSavedTrips = merged.trips.isEmpty()
+            val active = if (noSavedTrips) {
+                GuangzhouDemoData.createBlankTrip(title = "待创建行程", city = "广州")
+            } else {
+                merged.trips.firstOrNull { it.id == merged.activeTripId } ?: merged.trips.first()
+            }
             val effectiveKey = repository.getEffectiveWebServiceKey(merged)
             val validLegKeys = computeValidLegKeys(active)
             _uiState.update { prev ->
@@ -129,10 +134,13 @@ class TripViewModel(
                     isDarkMap = merged.isDarkMap,
                     forceDemoMap = merged.forceDemoMap,
                     lastRoutingError = null,
+                    showCreateTripPrompt = noSavedTrips,
                     poiResults = if (prev.isSearchingPoi) prev.poiResults else GuangzhouDemoData.presetsForCity(active.city)
                 )
             }
-            recomputeMissingLegs(forceRefresh = needClearCache)
+            if (!noSavedTrips) {
+                recomputeMissingLegs(forceRefresh = needClearCache)
+            }
         }
     }
 
@@ -176,8 +184,12 @@ class TripViewModel(
     }
 
     private fun buildUiStateFromAppState(source: LocalAppState): TripUiState {
-        val active = source.trips.firstOrNull { it.id == source.activeTripId }
-            ?: source.trips.first()
+        val noSavedTrips = source.trips.isEmpty()
+        val active = if (noSavedTrips) {
+            GuangzhouDemoData.createBlankTrip(title = "待创建行程", city = "广州")
+        } else {
+            source.trips.firstOrNull { it.id == source.activeTripId } ?: source.trips.first()
+        }
         val effectiveKey = repository.getEffectiveWebServiceKey(source)
         return TripUiState(
             trips = source.trips,
@@ -189,8 +201,15 @@ class TripViewModel(
             forceDemoRouting = source.forceDemoRouting,
             isDarkMap = source.isDarkMap,
             forceDemoMap = source.forceDemoMap,
+            showCreateTripPrompt = noSavedTrips,
             poiResults = GuangzhouDemoData.presetsForCity(active.city)
         )
+    }
+
+    fun dismissCreateTripPrompt() {
+        if (_uiState.value.trips.isNotEmpty()) {
+            _uiState.update { it.copy(showCreateTripPrompt = false) }
+        }
     }
 
     fun selectTrip(tripId: String) {
@@ -199,6 +218,8 @@ class TripViewModel(
             if (s.trips.any { it.id == tripId }) s.copy(activeTripId = tripId) else s
         }
         val target = appState.trips.firstOrNull { it.id == appState.activeTripId } ?: return
+        routingJob?.cancel()
+        routingGeneration++
         _uiState.update {
             it.copy(
                 activeTrip = target,
@@ -206,6 +227,8 @@ class TripViewModel(
                 selectedTravelerId = null,
                 selectedLegId = null,
                 lastRoutingError = null,
+                isRouting = false,
+                showCreateTripPrompt = false,
                 poiResults = GuangzhouDemoData.presetsForCity(target.city),
                 schedule = ScheduleCalculator.calculate(target, emptyMap())
             )
@@ -214,11 +237,17 @@ class TripViewModel(
     }
 
     fun createNewTrip(title: String, city: String) {
-        val newTrip = GuangzhouDemoData.createStarterTrip(title, city)
+        val newTrip = GuangzhouDemoData.createBlankTrip(title, city)
         commitAppStateMutation { s ->
             val deduped = s.trips.filterNot { it.id == newTrip.id }
-            s.copy(trips = deduped + newTrip, activeTripId = newTrip.id)
+            s.copy(
+                trips = deduped + newTrip,
+                activeTripId = newTrip.id,
+                hasInitializedUserTrips = true
+            )
         }
+        routingJob?.cancel()
+        routingGeneration++
         _uiState.update {
             it.copy(
                 trips = appState.trips,
@@ -227,9 +256,11 @@ class TripViewModel(
                 selectedTravelerId = null,
                 selectedLegId = null,
                 lastRoutingError = null,
+                isRouting = false,
+                showCreateTripPrompt = false,
                 poiResults = GuangzhouDemoData.presetsForCity(newTrip.city),
                 schedule = ScheduleCalculator.calculate(newTrip, emptyMap()),
-                statusBanner = "已创建新行程「${newTrip.title}」"
+                statusBanner = "已创建新行程「${newTrip.title}」，请添加同行成员与汇合点"
             )
         }
         recomputeMissingLegs(forceRefresh = false)
@@ -277,7 +308,6 @@ class TripViewModel(
         val targetTitle = targetTrip?.title ?: "行程"
         val fallbackCity = targetTrip?.city ?: "广州"
         val deletingActive = _uiState.value.activeTrip.id == tripId
-        var createdBlankReplacement = false
 
         val changed = commitAppStateMutation { s ->
             if (s.trips.none { it.id == tripId }) {
@@ -285,27 +315,49 @@ class TripViewModel(
             } else {
                 val remaining = s.trips.filterNot { it.id == tripId }
                 if (remaining.isEmpty()) {
-                    createdBlankReplacement = true
-                    val blankTrip = GuangzhouDemoData.createBlankTrip(title = "新行程", city = fallbackCity)
-                    s.copy(trips = listOf(blankTrip), activeTripId = blankTrip.id)
+                    s.copy(
+                        trips = emptyList(),
+                        activeTripId = null,
+                        hasInitializedUserTrips = true
+                    )
                 } else {
                     val nextActiveId = if (s.activeTripId == tripId) remaining.first().id else s.activeTripId
-                    s.copy(trips = remaining, activeTripId = nextActiveId)
+                    s.copy(
+                        trips = remaining,
+                        activeTripId = nextActiveId,
+                        hasInitializedUserTrips = true
+                    )
                 }
             }
         }
         if (!changed) return
 
         val remaining = appState.trips
-        val nextActive = remaining.firstOrNull { it.id == appState.activeTripId } ?: remaining.first()
-        val banner = if (createdBlankReplacement) {
-            "已删除「$targetTitle」，已为你创建空白行程"
-        } else {
-            "已删除行程「$targetTitle」"
+        if (remaining.isEmpty()) {
+            routingJob?.cancel()
+            routingGeneration++
+            val placeholder = GuangzhouDemoData.createBlankTrip(title = "待创建行程", city = fallbackCity)
+            _uiState.update { state ->
+                state.copy(
+                    trips = emptyList(),
+                    activeTrip = placeholder,
+                    legsById = emptyMap(),
+                    selectedTravelerId = null,
+                    selectedLegId = null,
+                    lastRoutingError = null,
+                    isRouting = false,
+                    showCreateTripPrompt = true,
+                    poiResults = GuangzhouDemoData.presetsForCity(fallbackCity),
+                    schedule = ScheduleCalculator.calculate(placeholder, emptyMap()),
+                    statusBanner = "已删除「$targetTitle」，请创建你的新行程"
+                )
+            }
+            return
         }
 
+        val nextActive = remaining.firstOrNull { it.id == appState.activeTripId } ?: remaining.first()
         _uiState.update { state ->
-            if (deletingActive || createdBlankReplacement) {
+            if (deletingActive) {
                 state.copy(
                     trips = remaining,
                     activeTrip = nextActive,
@@ -313,18 +365,20 @@ class TripViewModel(
                     selectedTravelerId = null,
                     selectedLegId = null,
                     lastRoutingError = null,
+                    showCreateTripPrompt = false,
                     poiResults = GuangzhouDemoData.presetsForCity(nextActive.city),
                     schedule = ScheduleCalculator.calculate(nextActive, emptyMap()),
-                    statusBanner = banner
+                    statusBanner = "已删除行程「$targetTitle」"
                 )
             } else {
                 state.copy(
                     trips = remaining,
-                    statusBanner = banner
+                    showCreateTripPrompt = false,
+                    statusBanner = "已删除行程「$targetTitle」"
                 )
             }
         }
-        if ((deletingActive || createdBlankReplacement) && nextActive.stops.isNotEmpty() && nextActive.travelers.isNotEmpty()) {
+        if (deletingActive && nextActive.stops.isNotEmpty() && nextActive.travelers.isNotEmpty()) {
             recomputeMissingLegs(forceRefresh = false)
         }
     }
@@ -428,13 +482,31 @@ class TripViewModel(
         }
     }
 
+    fun setInitialOrigin(place: PoiPlace) {
+        addOrUpdateTraveler(
+            existingId = null,
+            name = "我",
+            origin = place,
+            mode = TransportMode.TRANSIT,
+            colorHex = TravelerColorPalette[0],
+            departMinute = 9 * 60 + 30
+        )
+        _uiState.update {
+            it.copy(statusBanner = "已设出发起点「${place.name}」，可继续添加途经点、同伴或汇合点")
+        }
+    }
+
     fun removeTraveler(travelerId: String) {
+        val removedName = _uiState.value.activeTrip.travelers.firstOrNull { it.id == travelerId }?.name
         updateActiveTrip(recomputeLegs = true) { trip ->
             if (trip.travelers.none { it.id == travelerId }) return@updateActiveTrip trip
             trip.copy(
                 travelers = trip.travelers.filterNot { it.id == travelerId },
                 selectedOptionIndices = trip.selectedOptionIndices.filterKeys { !it.startsWith("approach:$travelerId->") }
             )
+        }
+        if (removedName != null) {
+            _uiState.update { it.copy(statusBanner = "已移除成员「$removedName」") }
         }
     }
 
@@ -479,7 +551,7 @@ class TripViewModel(
         updateActiveTrip { trip ->
             trip.copy(
                 stops = trip.stops.map { s ->
-                    if (s.id == stopId) s.copy(stayMinutes = (s.stayMinutes + deltaMinutes).coerceIn(15, 480))
+                    if (s.id == stopId) s.copy(stayMinutes = (s.stayMinutes + deltaMinutes).coerceIn(0, 480))
                     else s
                 }
             )
@@ -497,13 +569,71 @@ class TripViewModel(
         }
     }
 
+    /**
+     * Sets or updates the group meeting point (Stop 0).
+     * - Supports picking a specific traveler's starting point (`stayMinutes = 0` -> meet up and immediately
+     *   set off together toward the scenic stops!) or any custom rendezvous location / first attraction.
+     * - If Stop 0 was previously a real scenic attraction (`stayMinutes > 0`) and not already a traveler's
+     *   origin, setting a 0-min meetup point prepends it in front of Stop 0 so the scenic attraction is
+     *   preserved as the first destination they visit together after meeting up.
+     */
+    fun setMeetingPoint(place: PoiPlace, stayMinutes: Int = 0, note: String = "") {
+        val clampedStay = stayMinutes.coerceIn(0, 480)
+        val cleanNote = note.trim()
+        val newMeetStopId = "stop_${UUID.randomUUID().toString().take(8)}"
+
+        updateActiveTrip(recomputeLegs = true) { trip ->
+            if (trip.stops.isEmpty()) {
+                val meetStop = TripStop(
+                    id = newMeetStopId,
+                    name = place.name,
+                    address = place.address,
+                    point = place.point,
+                    stayMinutes = clampedStay,
+                    note = cleanNote
+                )
+                trip.copy(stops = listOf(meetStop))
+            } else {
+                val first = trip.stops.first()
+                val firstWasPureMeetup = first.stayMinutes == 0 ||
+                    trip.travelers.any { t ->
+                        ScheduleCalculator.isSameSpot(t.origin.point, t.origin.name, first.point, first.name)
+                    }
+
+                if (firstWasPureMeetup || clampedStay > 0) {
+                    val replacedFirst = first.copy(
+                        name = place.name.ifBlank { first.name },
+                        address = place.address.ifBlank { first.address },
+                        point = place.point,
+                        stayMinutes = clampedStay,
+                        note = cleanNote
+                    )
+                    trip.copy(
+                        stops = listOf(replacedFirst) + trip.stops.drop(1),
+                        selectedOptionIndices = trip.selectedOptionIndices.filterKeys { !it.contains(first.id) }
+                    )
+                } else {
+                    val prepended = TripStop(
+                        id = newMeetStopId,
+                        name = place.name,
+                        address = place.address,
+                        point = place.point,
+                        stayMinutes = 0,
+                        note = cleanNote
+                    )
+                    trip.copy(stops = listOf(prepended) + trip.stops)
+                }
+            }
+        }
+    }
+
     fun addStop(place: PoiPlace, stayMinutes: Int = 90) {
         val newStop = TripStop(
             id = "stop_${UUID.randomUUID().toString().take(8)}",
             name = place.name,
             address = place.address,
             point = place.point,
-            stayMinutes = stayMinutes.coerceIn(15, 480)
+            stayMinutes = stayMinutes.coerceIn(0, 480)
         )
         updateActiveTrip(recomputeLegs = true) { trip ->
             trip.copy(stops = trip.stops.filterNot { it.id == newStop.id } + newStop)
@@ -517,7 +647,7 @@ class TripViewModel(
         stayMinutes: Int
     ) {
         val existingStop = _uiState.value.activeTrip.stops.firstOrNull { it.id == stopId } ?: return
-        val clampedStay = stayMinutes.coerceIn(15, 480)
+        val clampedStay = stayMinutes.coerceIn(0, 480)
         val cleanNote = note.trim()
         val placeChanged = existingStop.point != newPlace.point || existingStop.name != newPlace.name
 
@@ -590,7 +720,11 @@ class TripViewModel(
         result.onSuccess { imported ->
             commitAppStateMutation { s ->
                 val deduped = s.trips.filterNot { it.id == imported.id }
-                s.copy(trips = deduped + imported, activeTripId = imported.id)
+                s.copy(
+                    trips = deduped + imported,
+                    activeTripId = imported.id,
+                    hasInitializedUserTrips = true
+                )
             }
             _uiState.update {
                 it.copy(
@@ -600,6 +734,7 @@ class TripViewModel(
                     selectedTravelerId = null,
                     selectedLegId = null,
                     lastRoutingError = null,
+                    showCreateTripPrompt = false,
                     poiResults = GuangzhouDemoData.presetsForCity(imported.city),
                     schedule = ScheduleCalculator.calculate(imported, emptyMap()),
                     statusBanner = "成功导入行程「${imported.title}」"
@@ -668,7 +803,7 @@ class TripViewModel(
         updateActiveTrip { trip ->
             trip.copy(
                 stops = trip.stops.map { s ->
-                    if (s.id == stopId) s.copy(stayMinutes = stayMinutes.coerceIn(15, 480)) else s
+                    if (s.id == stopId) s.copy(stayMinutes = stayMinutes.coerceIn(0, 480)) else s
                 }
             )
         }
@@ -700,18 +835,19 @@ class TripViewModel(
         recomputeLegs: Boolean = false,
         transform: (Trip) -> Trip
     ) {
+        if (isStateLoaded && appState.trips.isEmpty()) return
         val current = _uiState.value.activeTrip
         if (isStateLoaded && transform(current) == current) return
 
         val changed = commitAppStateMutation { s ->
-            val activeId = s.activeTripId ?: s.trips.firstOrNull()?.id
+            val activeId = s.activeTripId ?: s.trips.firstOrNull()?.id ?: return@commitAppStateMutation s
             s.copy(
                 trips = s.trips.map { t ->
                     if (t.id == activeId) transform(t) else t
                 }
             )
         }
-        if (!changed) return
+        if (!changed || appState.trips.isEmpty()) return
 
         val updated = appState.trips.firstOrNull { it.id == appState.activeTripId } ?: appState.trips.first()
         val validLegKeys = computeValidLegKeys(updated)

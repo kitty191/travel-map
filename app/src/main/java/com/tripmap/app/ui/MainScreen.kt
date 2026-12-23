@@ -37,6 +37,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Place
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
@@ -89,6 +90,7 @@ import com.tripmap.app.ui.map.TripMapCanvas
 import com.tripmap.app.ui.sections.MeetingHubSection
 import com.tripmap.app.ui.sections.TimelineLegCard
 import com.tripmap.app.ui.sections.TimelineStopRow
+import com.tripmap.app.ui.sheets.CreateTripPromptSheet
 import com.tripmap.app.ui.sheets.LegDetailSheet
 import com.tripmap.app.ui.sheets.PoiPickerSheet
 import com.tripmap.app.ui.sheets.SettingsSheet
@@ -120,6 +122,8 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
     var expandedStopId by rememberSaveable { mutableStateOf<String?>(null) }
 
     var showAddStopSheet by rememberSaveable { mutableStateOf(false) }
+    var showInitialOriginPickerSheet by rememberSaveable { mutableStateOf(false) }
+    var showMeetPointPickerSheet by rememberSaveable { mutableStateOf(false) }
     var editingTravelerId by rememberSaveable { mutableStateOf<String?>(null) }
     var editingStopId by rememberSaveable { mutableStateOf<String?>(null) }
     var showAddTravelerSheet by rememberSaveable { mutableStateOf(false) }
@@ -146,6 +150,12 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
         state.forceDemoMap
     ) {
         backdropController.invalidate()
+    }
+
+    LaunchedEffect(state.showCreateTripPrompt) {
+        if (state.showCreateTripPrompt) {
+            showTripSwitcherSheet = false
+        }
     }
 
     LaunchedEffect(state.statusBanner) {
@@ -619,39 +629,68 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Text(
-                                        text = if (state.schedule.hasPendingLegs && state.activeTrip.stops.isNotEmpty() && state.activeTrip.travelers.isNotEmpty()) {
-                                            "--:--"
-                                        } else {
-                                            ScheduleCalculator.formatMinuteOfDay(state.schedule.meetMinute)
-                                        },
-                                        fontSize = 24.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = palette.textPrimary,
-                                        style = TextStyle(fontFeatureSettings = "tnum")
-                                    )
-                                    Column(modifier = Modifier.padding(bottom = 2.dp)) {
-                                        val firstStopName = state.activeTrip.stops.firstOrNull()?.name ?: "未设会合点"
-                                        Text(
-                                            text = "$firstStopName 会合",
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = palette.textPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        val costSummary = if (state.activeTrip.travelers.size > 1) {
-                                            "人均约 ¥${state.schedule.perPersonEstimatedCostYuan.roundToInt()}"
-                                        } else {
-                                            "约 ¥${state.schedule.totalEstimatedCostYuan.roundToInt()}"
+                                    val noOriginYet = state.activeTrip.travelers.isEmpty()
+                                    val isMultiPerson = state.activeTrip.travelers.size >= 2
+                                    val firstStopName = state.activeTrip.stops.firstOrNull()?.name
+
+                                    if (noOriginYet) {
+                                        Column(modifier = Modifier.padding(bottom = 2.dp)) {
+                                            Text(
+                                                text = "请先设置出发起点",
+                                                fontSize = 16.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = palette.textPrimary
+                                            )
+                                            Text(
+                                                text = "设好起点后可自由添加途经点、同伴或汇合点",
+                                                fontSize = 11.5.sp,
+                                                color = palette.textSecondary
+                                            )
                                         }
-                                        val endText = if (state.schedule.hasPendingLegs) "--:--" else ScheduleCalculator.formatMinuteOfDay(state.schedule.totalEndMinute)
+                                    } else {
                                         Text(
-                                            text = "${state.activeTrip.stops.size}站 · 结束 $endText · $costSummary",
-                                            fontSize = 11.5.sp,
-                                            color = palette.textSecondary,
+                                            text = if (state.schedule.hasPendingLegs && state.activeTrip.stops.isNotEmpty()) {
+                                                "--:--"
+                                            } else {
+                                                ScheduleCalculator.formatMinuteOfDay(state.schedule.meetMinute)
+                                            },
+                                            fontSize = 24.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = palette.textPrimary,
                                             style = TextStyle(fontFeatureSettings = "tnum")
                                         )
+                                        Column(modifier = Modifier.padding(bottom = 2.dp)) {
+                                            val headline = when {
+                                                firstStopName == null -> "从 ${state.activeTrip.travelers.first().origin.name} 出发"
+                                                isMultiPerson -> "$firstStopName 汇合"
+                                                else -> "首站 $firstStopName"
+                                            }
+                                            Text(
+                                                text = headline,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = palette.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            val costSummary = if (isMultiPerson) {
+                                                "人均约 ¥${state.schedule.perPersonEstimatedCostYuan.roundToInt()}"
+                                            } else {
+                                                "约 ¥${state.schedule.totalEstimatedCostYuan.roundToInt()}"
+                                            }
+                                            val endText = if (state.schedule.hasPendingLegs) "--:--" else ScheduleCalculator.formatMinuteOfDay(state.schedule.totalEndMinute)
+                                            val subSummary = if (state.activeTrip.stops.isEmpty()) {
+                                                "${state.activeTrip.travelers.size}人已设起点 · 待添加途经点"
+                                            } else {
+                                                "${state.activeTrip.stops.size}站 · 结束 $endText · $costSummary"
+                                            }
+                                            Text(
+                                                text = subSummary,
+                                                fontSize = 11.5.sp,
+                                                color = palette.textSecondary,
+                                                style = TextStyle(fontFeatureSettings = "tnum")
+                                            )
+                                        }
                                     }
                                 }
 
@@ -700,6 +739,10 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
                                         onAdjustBuffer = viewModel::adjustBufferMinutes,
                                         onSelectTravelerMode = viewModel::cycleTravelerMode,
                                         onAdjustDepartTime = viewModel::adjustTravelerDepartTime,
+                                        onSetInitialOrigin = {
+                                            viewModel.searchPoi("")
+                                            showInitialOriginPickerSheet = true
+                                        },
                                         onAddTraveler = {
                                             viewModel.searchPoi("")
                                             showAddTravelerSheet = true
@@ -707,6 +750,21 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
                                         onEditTraveler = { traveler ->
                                             viewModel.searchPoi("")
                                             editingTravelerId = traveler.id
+                                        },
+                                        onRemoveTraveler = { traveler ->
+                                            viewModel.removeTraveler(traveler.id)
+                                        },
+                                        onPickTravelerOriginAsMeetPoint = { traveler ->
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            viewModel.setMeetingPoint(
+                                                place = traveler.origin,
+                                                stayMinutes = 0,
+                                                note = "与${traveler.name}在此起点汇合后出发"
+                                            )
+                                        },
+                                        onOpenMeetPointPicker = {
+                                            viewModel.searchPoi("")
+                                            showMeetPointPickerSheet = true
                                         },
                                         onOpenLegDetail = { legId ->
                                             viewModel.selectLegFocus(legId)
@@ -734,7 +792,7 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            text = "共同打卡时间轴",
+                                            text = if (state.activeTrip.travelers.size >= 2) "共同打卡时间轴" else "路线与途经点",
                                             fontSize = 15.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = palette.textPrimary
@@ -787,6 +845,7 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
                                             isPendingTime = state.schedule.hasPendingLegs && idx > 0 && stopSched.incomingLeg == null,
                                             isExpanded = expandedStopId == stopSched.stop.id,
                                             canDelete = true,
+                                            isMultiTraveler = state.activeTrip.travelers.size >= 2,
                                             onToggleExpand = {
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 expandedStopId = if (expandedStopId == stopSched.stop.id) null else stopSched.stop.id
@@ -808,45 +867,126 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
                                 }
 
                                 item(key = "add_stop_btn") {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(top = 6.dp, bottom = 18.dp)
-                                            .clip(RoundedCornerShape(20.dp))
-                                            .background(
-                                                Brush.horizontalGradient(
-                                                    colors = listOf(Color(0xFF2563EB), Color(0xFF0EA5E9))
-                                                )
-                                            )
-                                            .border(
-                                                width = 1.dp,
-                                                color = Color.White.copy(alpha = 0.45f),
-                                                shape = RoundedCornerShape(20.dp)
-                                            )
-                                            .clickable {
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                viewModel.searchPoi("")
-                                                showAddStopSheet = true
-                                            }
-                                            .padding(vertical = 14.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    if (state.activeTrip.travelers.isEmpty()) {
+                                        // Before origin is set, keep primary focus on Step 1 (setting origin) while
+                                        // still offering a subtle secondary entry to add waypoints directly if desired.
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(top = 2.dp, bottom = 18.dp)
+                                                .clip(RoundedCornerShape(18.dp))
+                                                .background(palette.innerTileBg)
+                                                .border(0.9.dp, palette.accentBlue.copy(alpha = 0.28f), RoundedCornerShape(18.dp))
+                                                .clickable {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    viewModel.searchPoi("")
+                                                    showAddStopSheet = true
+                                                }
+                                                .padding(vertical = 12.dp),
+                                            contentAlignment = Alignment.Center
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Add,
-                                                contentDescription = null,
-                                                tint = Color.White,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                            Text(
-                                                text = if (state.activeTrip.stops.isEmpty()) "添加第一个会合景点" else "添加下一个途经景点",
-                                                color = Color.White,
-                                                fontSize = 14.5.sp,
-                                                fontWeight = FontWeight.Bold
-                                            )
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Add,
+                                                    contentDescription = null,
+                                                    tint = palette.accentBlue,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Text(
+                                                    text = "也可以先添加途经点",
+                                                    color = palette.accentBlue,
+                                                    fontSize = 13.5.sp,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(top = 6.dp, bottom = 18.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(1.25f)
+                                                    .clip(RoundedCornerShape(18.dp))
+                                                    .background(
+                                                        Brush.horizontalGradient(
+                                                            colors = listOf(Color(0xFF2563EB), Color(0xFF0EA5E9))
+                                                        )
+                                                    )
+                                                    .border(
+                                                        width = 1.dp,
+                                                        color = Color.White.copy(alpha = 0.45f),
+                                                        shape = RoundedCornerShape(18.dp)
+                                                    )
+                                                    .clickable {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        viewModel.searchPoi("")
+                                                        showAddStopSheet = true
+                                                    }
+                                                    .padding(vertical = 13.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Add,
+                                                        contentDescription = null,
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                    Text(
+                                                        text = "添加途经点",
+                                                        color = Color.White,
+                                                        fontSize = 14.sp,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
+                                            }
+
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .clip(RoundedCornerShape(18.dp))
+                                                    .background(palette.accentEmerald.copy(alpha = if (palette.isDark) 0.24f else 0.14f))
+                                                    .border(
+                                                        width = 1.dp,
+                                                        color = palette.accentEmerald.copy(alpha = 0.42f),
+                                                        shape = RoundedCornerShape(18.dp)
+                                                    )
+                                                    .clickable {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        viewModel.searchPoi("")
+                                                        showMeetPointPickerSheet = true
+                                                    }
+                                                    .padding(vertical = 13.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Place,
+                                                        contentDescription = null,
+                                                        tint = palette.accentEmerald,
+                                                        modifier = Modifier.size(17.dp)
+                                                    )
+                                                    Text(
+                                                        text = if (state.activeTrip.stops.isEmpty()) "设置汇合点" else "更换汇合点",
+                                                        color = palette.accentEmerald,
+                                                        fontSize = 13.5.sp,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -857,9 +997,47 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
         }
     )
 
+    if (showInitialOriginPickerSheet) {
+        PoiPickerSheet(
+            title = "设置出发起点",
+            city = state.activeTrip.city,
+            palette = palette,
+            results = state.poiResults,
+            isSearching = state.isSearchingPoi,
+            onQueryChange = viewModel::searchPoi,
+            onDismiss = { showInitialOriginPickerSheet = false },
+            onSelectPlace = { place ->
+                viewModel.setInitialOrigin(place)
+                showInitialOriginPickerSheet = false
+            }
+        )
+    }
+
+    if (showMeetPointPickerSheet) {
+        PoiPickerSheet(
+            title = "选择全员汇合地点",
+            city = state.activeTrip.city,
+            palette = palette,
+            results = state.poiResults,
+            isSearching = state.isSearchingPoi,
+            onQueryChange = viewModel::searchPoi,
+            onDismiss = { showMeetPointPickerSheet = false },
+            onSelectPlace = { place ->
+                viewModel.setMeetingPoint(place = place, stayMinutes = 0, note = "全员在此碰头后出发")
+                showMeetPointPickerSheet = false
+            },
+            isPickingMeetPoint = true,
+            travelers = state.activeTrip.travelers,
+            onSelectMeetPoint = { place, stayMins, note ->
+                viewModel.setMeetingPoint(place = place, stayMinutes = stayMins, note = note)
+                showMeetPointPickerSheet = false
+            }
+        )
+    }
+
     if (showAddStopSheet) {
         PoiPickerSheet(
-            title = if (state.activeTrip.stops.isEmpty()) "设置首站会合景点" else "添加途经景点",
+            title = "添加共同前往的景点",
             city = state.activeTrip.city,
             palette = palette,
             results = state.poiResults,
@@ -1016,6 +1194,19 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
             onToggleDemoRouting = viewModel::toggleDemoRoutingOverride,
             onToggleDemoMap = viewModel::toggleDemoMapOverride,
             onDismiss = { showSettingsSheet = false }
+        )
+    }
+
+    if (state.showCreateTripPrompt) {
+        CreateTripPromptSheet(
+            defaultCity = state.activeTrip.city,
+            canDismiss = state.trips.isNotEmpty(),
+            palette = palette,
+            onCreate = { title, city ->
+                viewModel.createNewTrip(title, city)
+                sheetDetent = SheetDetent.HALF
+            },
+            onDismiss = { viewModel.dismissCreateTripPrompt() }
         )
     }
     }

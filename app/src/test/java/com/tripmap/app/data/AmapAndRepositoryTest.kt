@@ -306,4 +306,38 @@ class AmapAndRepositoryTest {
         assertTrue(customCityTrip.stops.isEmpty())
         assertTrue(customCityTrip.travelers.isEmpty())
     }
+
+    @Test
+    fun sameOriginAndDestinationShortCircuitsWithoutAmapApiError() = runBlocking {
+        val tmpDir = Files.createTempDirectory("amap_zero_dist_test").toFile()
+        try {
+            val repo = LocalTripRepository(tmpDir, buildWebServiceKey = "fake_live_key")
+            val client = AmapWebServiceClient(repo)
+            val friendHotel = GuangzhouDemoData.guangzhouPoiPresets.first { it.id == "gz_zhujiang_hotel" }
+
+            // Even with a live key set (which would fail over HTTP offline/invalid), same-point leg must
+            // short-circuit immediately with 0s/0m and zero error message!
+            val result = client.computeLeg(
+                legId = "approach:friend->meet",
+                legType = LegType.APPROACH,
+                travelerId = "trav_friend",
+                fromName = friendHotel.name,
+                fromPoint = friendHotel.point,
+                toName = friendHotel.name,
+                toPoint = friendHotel.point,
+                mode = TransportMode.TRANSIT,
+                city = "广州",
+                webServiceKey = "fake_live_key",
+                forceRefresh = false
+            )
+            assertNull(result.liveErrorMessage)
+            assertEquals(0, result.leg.durationSec)
+            assertEquals(0, result.leg.distanceMeters)
+            assertEquals(0.0, result.leg.costYuan, 0.001)
+            assertTrue(result.leg.isLiveAmapData)
+            repo.close()
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
 }
