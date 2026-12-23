@@ -76,6 +76,21 @@ object GuangzhouDemoData {
         }?.value ?: emptyList()
     }
 
+    fun createBlankTrip(title: String = "新行程", city: String = "广州"): Trip {
+        val cleanCity = city.trim().ifBlank { "广州" }
+        val cleanTitle = title.trim().ifBlank { "${cleanCity}同行计划" }
+        return Trip(
+            id = "trip_${UUID.randomUUID().toString().take(8)}",
+            title = cleanTitle,
+            city = cleanCity,
+            timeMode = TimeScheduleMode.BACKWARD,
+            targetMeetMinuteOfDay = 10 * 60 + 30,
+            bufferMinutes = 5,
+            travelers = emptyList(),
+            stops = emptyList()
+        )
+    }
+
     fun createStarterTrip(title: String, city: String): Trip {
         val cleanCity = city.trim().ifBlank { "广州" }
         val cleanTitle = title.trim().ifBlank { "${cleanCity}同行计划" }

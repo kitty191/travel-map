@@ -3,6 +3,7 @@ package com.tripmap.app.ui.components
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,7 +16,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -35,7 +35,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -45,11 +44,16 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.tripmap.app.model.TransportMode
 import com.tripmap.app.ui.glass.GlassPalette
 import com.tripmap.app.ui.glass.GlassSegmentedLens
+
+private val ALL_TRANSPORT_MODES = listOf(
+    TransportMode.TRANSIT,
+    TransportMode.DRIVING,
+    TransportMode.WALKING,
+    TransportMode.RIDING
+)
 
 @Composable
 fun TransportModeLens(
@@ -58,16 +62,10 @@ fun TransportModeLens(
     isDark: Boolean,
     onSelect: (TransportMode) -> Unit
 ) {
-    val modes = listOf(
-        TransportMode.TRANSIT,
-        TransportMode.DRIVING,
-        TransportMode.WALKING,
-        TransportMode.RIDING
-    )
     GlassSegmentedLens(
-        options = modes,
-        selectedIndex = modes.indexOf(selected).coerceAtLeast(0),
-        onSelect = { idx -> onSelect(modes[idx]) },
+        options = ALL_TRANSPORT_MODES,
+        selectedIndex = ALL_TRANSPORT_MODES.indexOf(selected).coerceAtLeast(0),
+        onSelect = { idx -> onSelect(ALL_TRANSPORT_MODES[idx]) },
         modifier = Modifier.width(164.dp),
         height = 32.dp,
         cornerRadius = 16.dp,
@@ -142,7 +140,9 @@ fun SoftActionChip(label: String, palette: GlassPalette, onClick: () -> Unit) {
             text = label,
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
-            color = palette.textPrimary
+            color = palette.textPrimary,
+            maxLines = 1,
+            softWrap = false
         )
     }
 }
@@ -176,7 +176,10 @@ fun ActionOutlinePill(
 }
 
 /**
- * Edge-to-edge Slide-Up Modal Sheet with proper IME keyboard inset avoidance.
+ * In-window edge-to-edge Slide-Up Modal Sheet.
+ * Renders inside the Activity's root Window (instead of a separate Android Dialog Window) so
+ * navigationBarsPadding() and imePadding() stay 100% accurate on Android 15-17 without slicing
+ * bottom primary action buttons.
  */
 @Composable
 fun GlassBottomModalSheet(
@@ -186,105 +189,94 @@ fun GlassBottomModalSheet(
     onDismiss: () -> Unit,
     content: @Composable () -> Unit
 ) {
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
-        )
+    BackHandler(onBack = onDismiss)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.34f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss
+            )
     ) {
+        val shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
         Box(
             modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.36f))
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(top = 48.dp)
+                .imePadding()
+                .clip(shape)
+                .background(
+                    if (palette.isDark) Color(0xF60F172A)
+                    else Color(0xFAF8FAFC)
+                )
+                .border(
+                    width = 0.75.dp,
+                    color = if (palette.isDark) Color.White.copy(alpha = 0.14f) else Color(0x160F172A),
+                    shape = shape
+                )
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                    onClick = onDismiss
+                    onClick = {}
                 )
+                .navigationBarsPadding()
         ) {
-            val shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp)
-            Box(
+            Column(
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .statusBarsPadding()
-                    .imePadding()
-                    .heightIn(max = 660.dp)
-                    .clip(shape)
-                    .background(
-                        if (palette.isDark) Color(0xF00F172A)
-                        else Color(0xF5F8FBFF)
-                    )
-                    .border(
-                        width = 1.dp,
-                        brush = Brush.verticalGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = if (palette.isDark) 0.35f else 0.95f),
-                                Color.Transparent
-                            )
-                        ),
-                        shape = shape
-                    )
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {}
-                    )
-                    .navigationBarsPadding()
+                    .padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 22.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Column(
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                        .align(Alignment.CenterHorizontally)
+                        .width(40.dp)
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(palette.textMuted.copy(alpha = 0.35f))
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.CenterHorizontally)
-                            .width(40.dp)
-                            .height(4.dp)
-                            .clip(CircleShape)
-                            .background(palette.textMuted.copy(alpha = 0.35f))
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = title,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.textPrimary
+                        )
+                        if (subtitle != null) {
                             Text(
-                                text = title,
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = palette.textPrimary
-                            )
-                            if (subtitle != null) {
-                                Text(
-                                    text = subtitle,
-                                    fontSize = 12.sp,
-                                    color = palette.textSecondary
-                                )
-                            }
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(CircleShape)
-                                .background(palette.textPrimary.copy(alpha = 0.08f))
-                                .clickable { onDismiss() },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "关闭",
-                                tint = palette.textSecondary,
-                                modifier = Modifier.size(18.dp)
+                                text = subtitle,
+                                fontSize = 12.sp,
+                                color = palette.textSecondary
                             )
                         }
                     }
-                    content()
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(palette.textPrimary.copy(alpha = 0.08f))
+                            .clickable { onDismiss() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "关闭",
+                            tint = palette.textSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
+                content()
             }
         }
     }

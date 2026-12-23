@@ -1,5 +1,6 @@
 package com.tripmap.app.engine
 
+import androidx.compose.runtime.Immutable
 import com.tripmap.app.model.ComputedLeg
 import com.tripmap.app.model.TimeScheduleMode
 import com.tripmap.app.model.TransportMode
@@ -9,6 +10,7 @@ import com.tripmap.app.model.TripStop
 import java.util.Locale
 import kotlin.math.ceil
 
+@Immutable
 data class TravelerSchedule(
     val traveler: Traveler,
     val leg: ComputedLeg?,
@@ -19,6 +21,7 @@ data class TravelerSchedule(
     val isLatest: Boolean
 )
 
+@Immutable
 data class StopSchedule(
     val index: Int,
     val stop: TripStop,
@@ -27,6 +30,7 @@ data class StopSchedule(
     val leaveMinute: Int
 )
 
+@Immutable
 data class TripScheduleResult(
     val travelerSchedules: List<TravelerSchedule>,
     val stopSchedules: List<StopSchedule>,

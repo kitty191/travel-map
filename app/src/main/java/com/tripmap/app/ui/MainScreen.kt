@@ -2,8 +2,8 @@ package com.tripmap.app.ui
 
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -47,10 +48,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -58,6 +59,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -66,6 +68,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -94,6 +97,8 @@ import com.tripmap.app.ui.sheets.StopEditorSheet
 import com.tripmap.app.ui.sheets.TravelerEditorSheet
 import com.tripmap.app.ui.sheets.TripSwitcherSheet
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private enum class SheetDetent(val fraction: Float) {
@@ -112,7 +117,6 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
 
     var recenterNonce by rememberSaveable { mutableIntStateOf(0) }
     var sheetDetent by rememberSaveable { mutableStateOf(SheetDetent.HALF) }
-    var dragAccumulatorPx by remember { mutableFloatStateOf(0f) }
     var expandedStopId by rememberSaveable { mutableStateOf<String?>(null) }
 
     var showAddStopSheet by rememberSaveable { mutableStateOf(false) }
@@ -167,9 +171,13 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
         else -> palette.accentBlue to "演示模式"
     }
 
+    val useRealAmap = BuildConfig.AMAP_ANDROID_KEY.isNotBlank() && !state.forceDemoMap
+
+    Box(modifier = Modifier.fillMaxSize()) {
     LiquidGlassBackdropHost(
         controller = backdropController,
         isDarkMap = state.isDarkMap,
+        enableLiveBackdrop = !useRealAmap,
         backdrop = {
             TripMapCanvas(
                 trip = state.activeTrip,
@@ -181,7 +189,12 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
                 forceDemoCanvas = state.forceDemoMap,
                 recenterNonce = recenterNonce,
                 bottomSheetFraction = sheetDetent.fraction,
-                onMapCameraMoved = { backdropController.invalidate() },
+                onMapCameraMoving = {
+                    if (!useRealAmap) backdropController.invalidateThrottled(24L)
+                },
+                onMapCameraMoved = {
+                    if (!useRealAmap) backdropController.invalidate()
+                },
                 onMarkerTapped = { tappedTravelerId ->
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     viewModel.selectTravelerFilter(tappedTravelerId)
@@ -315,7 +328,7 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
                             tintColor = if (allSelected) {
                                 if (palette.isDark) Color(0xFF38BDF8) else Color(0xFF0F172A)
                             } else null,
-                            tintAlpha = if (allSelected) 0.78f else null
+                            tintAlpha = if (allSelected) 0.94f else null
                         ) {
                             Text(
                                 text = "全员",
@@ -335,9 +348,9 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
                                 onClick = { viewModel.selectTravelerFilter(traveler.id) },
                                 cornerRadius = 20.dp,
                                 tier = GlassTier.CRYSTAL_PILL,
-                                material = GlassMaterial.TINTED,
-                                tintColor = tColor,
-                                tintAlpha = if (selected) 0.80f else 0.18f
+                                material = if (selected) GlassMaterial.TINTED else GlassMaterial.CLEAR,
+                                tintColor = if (selected) tColor else null,
+                                tintAlpha = if (selected) 0.94f else null
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -412,35 +425,62 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
                     }
                 }
 
-                val targetHeight = screenHeight * sheetDetent.fraction
-                val animatedSheetHeight by animateDpAsState(
-                    targetValue = targetHeight,
-                    animationSpec = spring(
-                        dampingRatio = 0.76f,
-                        stiffness = Spring.StiffnessMediumLow
-                    ),
-                    label = "sheetHeight"
-                )
+                val coroutineScope = rememberCoroutineScope()
+                val expandedHeight = screenHeight * SheetDetent.EXPANDED.fraction
+                val expandedHeightPx = with(density) { expandedHeight.toPx() }
+                val halfOffsetPx = with(density) {
+                    (screenHeight * (SheetDetent.EXPANDED.fraction - SheetDetent.HALF.fraction)).toPx()
+                }
+                val overviewOffsetPx = with(density) {
+                    (screenHeight * (SheetDetent.EXPANDED.fraction - SheetDetent.OVERVIEW.fraction)).toPx()
+                }
+                fun detentOffsetPx(detent: SheetDetent): Float = when (detent) {
+                    SheetDetent.EXPANDED -> 0f
+                    SheetDetent.HALF -> halfOffsetPx
+                    SheetDetent.OVERVIEW -> overviewOffsetPx
+                }
 
-                // Right-edge floating Crystal Glass Map Controls
-                if (sheetDetent != SheetDetent.EXPANDED) {
+                val sheetOffsetAnim = remember { Animatable(detentOffsetPx(sheetDetent)) }
+                var isDraggingSheet by remember { mutableStateOf(false) }
+
+                LaunchedEffect(sheetDetent, halfOffsetPx, overviewOffsetPx) {
+                    if (!isDraggingSheet) {
+                        sheetOffsetAnim.animateTo(
+                            targetValue = detentOffsetPx(sheetDetent),
+                            animationSpec = spring(
+                                dampingRatio = 0.78f,
+                                stiffness = Spring.StiffnessMediumLow
+                            )
+                        )
+                    }
+                }
+
+                // Right-edge floating map controls: measured at bottom-end with full height budget
+                // (never squished by expandedHeight padding!) then translated cleanly above the sheet.
+                if (sheetDetent != SheetDetent.EXPANDED || isDraggingSheet) {
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            .padding(end = 16.dp, bottom = animatedSheetHeight + 16.dp),
+                            .padding(end = 16.dp, bottom = 16.dp)
+                            .offset { IntOffset(0, (-expandedHeightPx + sheetOffsetAnim.value).roundToInt()) }
+                            .graphicsLayer {
+                                val fadeZone = (halfOffsetPx * 0.45f).coerceAtLeast(1f)
+                                alpha = (sheetOffsetAnim.value / fadeZone).coerceIn(0f, 1f)
+                            },
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         GlassPressButton(
                             onClick = { viewModel.toggleDarkMap() },
+                            modifier = Modifier.size(44.dp),
                             cornerRadius = 22.dp,
                             tier = GlassTier.CRYSTAL_PILL
                         ) {
-                            Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = if (state.isDarkMap) TripIcons.LightMode else TripIcons.DarkMode,
                                     contentDescription = "切换日夜地图",
                                     tint = if (state.isDarkMap) Color(0xFFFBBF24) else palette.textPrimary,
-                                    modifier = Modifier.size(19.dp)
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                         }
@@ -449,63 +489,100 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
                                 viewModel.selectTravelerFilter(null)
                                 recenterNonce++
                             },
+                            modifier = Modifier.size(44.dp),
                             cornerRadius = 22.dp,
                             tier = GlassTier.CRYSTAL_PILL
                         ) {
-                            Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = TripIcons.MyLocation,
                                     contentDescription = "全览居中",
                                     tint = palette.accentBlue,
-                                    modifier = Modifier.size(19.dp)
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                         }
                     }
                 }
 
-                // 3-State Draggable Liquid Glass Bottom Sheet
+                // 3-State Draggable Liquid Glass Bottom Sheet (fixed height + offset translation = zero LazyColumn relayout)
                 LiquidGlassSurface(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .height(animatedSheetHeight)
+                        .height(expandedHeight)
+                        .offset { IntOffset(0, sheetOffsetAnim.value.roundToInt()) }
                         .padding(horizontal = 8.dp)
                         .navigationBarsPadding()
                         .padding(bottom = 6.dp),
-                    cornerRadius = 30.dp,
+                    cornerRadius = 28.dp,
                     tier = GlassTier.FROSTED_SHEET,
                     material = GlassMaterial.CLEAR,
-                    elevation = 18.dp
+                    elevation = 10.dp
                 ) {
                     Column(modifier = Modifier.fillMaxSize()) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .pointerInput(sheetDetent) {
+                                .pointerInput(halfOffsetPx, overviewOffsetPx) {
+                                    var totalDrag = 0f
                                     detectVerticalDragGestures(
-                                        onDragStart = { dragAccumulatorPx = 0f },
-                                        onVerticalDrag = { _, dragAmount ->
-                                            dragAccumulatorPx += dragAmount
+                                        onDragStart = {
+                                            totalDrag = 0f
+                                            isDraggingSheet = true
+                                        },
+                                        onVerticalDrag = { change, dragAmount ->
+                                            change.consume()
+                                            totalDrag += dragAmount
+                                            val nextPx = (sheetOffsetAnim.value + dragAmount)
+                                                .coerceIn(0f, overviewOffsetPx)
+                                            coroutineScope.launch {
+                                                sheetOffsetAnim.snapTo(nextPx)
+                                            }
                                         },
                                         onDragEnd = {
-                                            val threshold = with(density) { 40.dp.toPx() }
+                                            isDraggingSheet = false
+                                            val current = sheetOffsetAnim.value
+                                            val swipeThreshold = with(density) { 36.dp.toPx() }
                                             val next = when {
-                                                dragAccumulatorPx < -threshold -> when (sheetDetent) {
-                                                    SheetDetent.OVERVIEW -> SheetDetent.HALF
-                                                    SheetDetent.HALF -> SheetDetent.EXPANDED
-                                                    SheetDetent.EXPANDED -> SheetDetent.EXPANDED
+                                                totalDrag < -swipeThreshold -> when {
+                                                    current < halfOffsetPx * 0.85f -> SheetDetent.EXPANDED
+                                                    else -> SheetDetent.HALF
                                                 }
-                                                dragAccumulatorPx > threshold -> when (sheetDetent) {
-                                                    SheetDetent.EXPANDED -> SheetDetent.HALF
-                                                    SheetDetent.HALF -> SheetDetent.OVERVIEW
-                                                    SheetDetent.OVERVIEW -> SheetDetent.OVERVIEW
+                                                totalDrag > swipeThreshold -> when {
+                                                    current > halfOffsetPx * 1.15f -> SheetDetent.OVERVIEW
+                                                    else -> SheetDetent.HALF
                                                 }
-                                                else -> sheetDetent
+                                                else -> listOf(
+                                                    SheetDetent.EXPANDED,
+                                                    SheetDetent.HALF,
+                                                    SheetDetent.OVERVIEW
+                                                ).minBy { abs(detentOffsetPx(it) - current) }
                                             }
                                             if (next != sheetDetent) {
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 sheetDetent = next
+                                            }
+                                            coroutineScope.launch {
+                                                sheetOffsetAnim.animateTo(
+                                                    targetValue = detentOffsetPx(next),
+                                                    animationSpec = spring(
+                                                        dampingRatio = 0.78f,
+                                                        stiffness = Spring.StiffnessMediumLow
+                                                    )
+                                                )
+                                            }
+                                        },
+                                        onDragCancel = {
+                                            isDraggingSheet = false
+                                            coroutineScope.launch {
+                                                sheetOffsetAnim.animateTo(
+                                                    targetValue = detentOffsetPx(sheetDetent),
+                                                    animationSpec = spring(
+                                                        dampingRatio = 0.78f,
+                                                        stiffness = Spring.StiffnessMediumLow
+                                                    )
+                                                )
                                             }
                                         }
                                     )
@@ -600,14 +677,19 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
                             }
                         }
 
-                        if (sheetDetent != SheetDetent.OVERVIEW) {
-                            HorizontalDivider(color = palette.divider)
+                        HorizontalDivider(color = palette.divider)
 
-                            LazyColumn(
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                                verticalArrangement = Arrangement.spacedBy(14.dp)
-                            ) {
+                        val settledBottomPad = with(density) { detentOffsetPx(sheetDetent).toDp() }
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(
+                                start = 16.dp,
+                                end = 16.dp,
+                                top = 14.dp,
+                                bottom = 18.dp + settledBottomPad
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
                                 item(key = "meeting_hub") {
                                     MeetingHubSection(
                                         trip = state.activeTrip,
@@ -769,7 +851,6 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
                                     }
                                 }
                             }
-                        }
                     }
                 }
             }
@@ -823,7 +904,7 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
             palette = palette,
             poiResults = state.poiResults,
             isSearchingPoi = state.isSearchingPoi,
-            canDelete = editingTraveler != null && state.activeTrip.travelers.size > 1,
+            canDelete = editingTraveler != null,
             onQueryChange = viewModel::searchPoi,
             onDismiss = {
                 showAddTravelerSheet = false
@@ -936,5 +1017,6 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
             onToggleDemoMap = viewModel::toggleDemoMapOverride,
             onDismiss = { showSettingsSheet = false }
         )
+    }
     }
 }

@@ -1,5 +1,6 @@
 package com.tripmap.app
 
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -9,26 +10,32 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.tripmap.app.ui.MainScreen
 import com.tripmap.app.ui.TripViewModel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableHighRefreshRate()
         enableEdgeToEdge()
         setContent {
             val vm: TripViewModel = viewModel(factory = TripViewModel.Factory)
-            val state by vm.uiState.collectAsState()
+            val isDarkMap by remember(vm) {
+                vm.uiState.map { it.isDarkMap }.distinctUntilChanged()
+            }.collectAsState(initial = vm.uiState.value.isDarkMap)
             val view = LocalView.current
 
             SideEffect {
                 val controller = WindowCompat.getInsetsController(window, view)
-                controller.isAppearanceLightStatusBars = !state.isDarkMap
-                controller.isAppearanceLightNavigationBars = !state.isDarkMap
+                controller.isAppearanceLightStatusBars = !isDarkMap
+                controller.isAppearanceLightNavigationBars = !isDarkMap
             }
 
             MaterialTheme(
@@ -40,6 +47,29 @@ class MainActivity : ComponentActivity() {
                 )
             ) {
                 MainScreen(viewModel = vm)
+            }
+        }
+    }
+
+    private fun enableHighRefreshRate() {
+        runCatching {
+            val currentDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display
+            } else {
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay
+            } ?: return
+            val currentMode = currentDisplay.mode
+            val bestMode = currentDisplay.supportedModes
+                .filter {
+                    it.physicalWidth == currentMode.physicalWidth &&
+                        it.physicalHeight == currentMode.physicalHeight
+                }
+                .maxByOrNull { it.refreshRate }
+            if (bestMode != null && bestMode.modeId != currentMode.modeId) {
+                window.attributes = window.attributes.apply {
+                    preferredDisplayModeId = bestMode.modeId
+                }
             }
         }
     }

@@ -21,3 +21,7 @@
 -keepclassmembers class com.tripmap.app.data.** {
     *** Companion;
 }
+-keepclassmembers enum com.tripmap.app.** {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+}

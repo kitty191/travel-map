@@ -4,6 +4,8 @@ import android.graphics.Color as AndroidColor
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.opengl.GLSurfaceView
+import android.view.MotionEvent
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -45,7 +47,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.amap.api.maps.AMap
 import com.amap.api.maps.CameraUpdateFactory
-import com.amap.api.maps.TextureMapView
+import com.amap.api.maps.MapView
 import com.amap.api.maps.model.BitmapDescriptor
 import com.amap.api.maps.model.CameraPosition
 import com.amap.api.maps.model.LatLng
@@ -82,6 +84,7 @@ fun TripMapCanvas(
     forceDemoCanvas: Boolean,
     recenterNonce: Int,
     bottomSheetFraction: Float,
+    onMapCameraMoving: () -> Unit = {},
     onMapCameraMoved: () -> Unit,
     onMarkerTapped: (travelerId: String?) -> Unit,
     modifier: Modifier = Modifier
@@ -98,6 +101,7 @@ fun TripMapCanvas(
             isDarkMap = isDarkMap,
             recenterNonce = recenterNonce,
             bottomSheetFraction = bottomSheetFraction,
+            onMapCameraMoving = onMapCameraMoving,
             onMapCameraMoved = onMapCameraMoved,
             onMarkerTapped = onMarkerTapped,
             modifier = modifier
@@ -111,6 +115,7 @@ fun TripMapCanvas(
             selectedLegId = selectedLegId,
             isDarkMap = isDarkMap,
             recenterNonce = recenterNonce,
+            onMapCameraMoving = onMapCameraMoving,
             onMapCameraMoved = onMapCameraMoved,
             onMarkerTapped = onMarkerTapped,
             modifier = modifier
@@ -128,14 +133,18 @@ private fun RealAmapTextureLayer(
     isDarkMap: Boolean,
     recenterNonce: Int,
     bottomSheetFraction: Float,
+    onMapCameraMoving: () -> Unit,
     onMapCameraMoved: () -> Unit,
     onMarkerTapped: (travelerId: String?) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val mapView = remember { TextureMapView(context) }
+    // Native GLSurfaceView-backed MapView runs on a dedicated SurfaceFlinger hardware layer
+    // (zero TextureView frame copy / HWUI RenderThread lock contention during pan/zoom).
+    val mapView = remember { MapView(context) }
     var aMapRef by remember { mutableStateOf<AMap?>(null) }
+    val latestOnMapCameraMoving by rememberUpdatedState(onMapCameraMoving)
     val latestOnMapCameraMoved by rememberUpdatedState(onMapCameraMoved)
     val latestOnMarkerTapped by rememberUpdatedState(onMarkerTapped)
 
@@ -150,20 +159,48 @@ private fun RealAmapTextureLayer(
 
     DisposableEffect(lifecycleOwner, mapView) {
         var isDestroyed = false
+        var isContinuousRender = false
+        var activeMap: AMap? = null
         val postTileRefresh220 = Runnable {
             if (!isDestroyed) latestOnMapCameraMoved()
         }
         val postTileRefresh600 = Runnable {
             if (!isDestroyed) latestOnMapCameraMoved()
         }
-        fun clearPendingTileRefreshes() {
+        val restoreIdleRenderMode = Runnable {
+            if (!isDestroyed && isContinuousRender) {
+                isContinuousRender = false
+                runCatching { activeMap?.setRenderMode(GLSurfaceView.RENDERMODE_WHEN_DIRTY) }
+            }
+        }
+        fun boostRenderMode() {
+            if (isDestroyed) return
+            mapView.removeCallbacks(restoreIdleRenderMode)
+            if (!isContinuousRender) {
+                isContinuousRender = true
+                // Bypass AMap SDK's internal 40fps / 16ms Handler sleep loop in RENDERMODE_WHEN_DIRTY
+                // so GLSurfaceView renders directly locked to native display VSync (60-120fps).
+                runCatching { activeMap?.setRenderMode(GLSurfaceView.RENDERMODE_CONTINUOUSLY) }
+            }
+        }
+        fun scheduleIdleRenderMode(delayMs: Long = 800L) {
+            if (isDestroyed) return
+            mapView.removeCallbacks(restoreIdleRenderMode)
+            mapView.postDelayed(restoreIdleRenderMode, delayMs)
+        }
+        fun clearPendingCallbacks() {
             mapView.removeCallbacks(postTileRefresh220)
             mapView.removeCallbacks(postTileRefresh600)
+            mapView.removeCallbacks(restoreIdleRenderMode)
         }
         fun safeDestroy() {
             if (!isDestroyed) {
                 isDestroyed = true
-                clearPendingTileRefreshes()
+                clearPendingCallbacks()
+                if (isContinuousRender) {
+                    isContinuousRender = false
+                    runCatching { activeMap?.setRenderMode(GLSurfaceView.RENDERMODE_WHEN_DIRTY) }
+                }
                 runCatching { mapView.onPause() }
                 runCatching { mapView.onDestroy() }
             }
@@ -171,8 +208,10 @@ private fun RealAmapTextureLayer(
 
         mapView.onCreate(null)
         val aMap = mapView.map
+        activeMap = aMap
         aMapRef = aMap
-        aMap.showBuildings(true)
+        runCatching { aMap.setRenderFps(40) }
+        aMap.showBuildings(false)
         aMap.uiSettings.apply {
             isZoomControlsEnabled = false
             isScaleControlsEnabled = false
@@ -180,20 +219,36 @@ private fun RealAmapTextureLayer(
             isTiltGesturesEnabled = true
             isRotateGesturesEnabled = true
         }
+        aMap.setOnMapTouchListener { event ->
+            when (event?.actionMasked) {
+                MotionEvent.ACTION_DOWN,
+                MotionEvent.ACTION_POINTER_DOWN,
+                MotionEvent.ACTION_MOVE -> boostRenderMode()
+                MotionEvent.ACTION_UP,
+                MotionEvent.ACTION_CANCEL -> scheduleIdleRenderMode(900L)
+            }
+        }
         aMap.setOnMapLoadedListener {
-            if (!isDestroyed) latestOnMapCameraMoved()
+            if (!isDestroyed) {
+                boostRenderMode()
+                scheduleIdleRenderMode(900L)
+                latestOnMapCameraMoved()
+            }
         }
         aMap.setOnCameraChangeListener(object : AMap.OnCameraChangeListener {
             override fun onCameraChange(position: CameraPosition?) {
-                clearPendingTileRefreshes()
-                if (!isDestroyed) latestOnMapCameraMoved()
+                mapView.removeCallbacks(postTileRefresh220)
+                mapView.removeCallbacks(postTileRefresh600)
+                boostRenderMode()
+                if (!isDestroyed) latestOnMapCameraMoving()
             }
 
             override fun onCameraChangeFinish(position: CameraPosition?) {
-                clearPendingTileRefreshes()
+                mapView.removeCallbacks(postTileRefresh220)
+                mapView.removeCallbacks(postTileRefresh600)
+                scheduleIdleRenderMode(800L)
                 if (!isDestroyed) {
                     latestOnMapCameraMoved()
-                    // Re-sample Liquid Glass backdrop after async HD tiles finish uploading/fading in
                     mapView.postDelayed(postTileRefresh220, 220L)
                     mapView.postDelayed(postTileRefresh600, 600L)
                 }
@@ -214,7 +269,11 @@ private fun RealAmapTextureLayer(
             when (event) {
                 Lifecycle.Event.ON_RESUME -> runCatching { mapView.onResume() }
                 Lifecycle.Event.ON_PAUSE -> {
-                    clearPendingTileRefreshes()
+                    clearPendingCallbacks()
+                    if (isContinuousRender) {
+                        isContinuousRender = false
+                        runCatching { activeMap?.setRenderMode(GLSurfaceView.RENDERMODE_WHEN_DIRTY) }
+                    }
                     runCatching { mapView.onPause() }
                 }
                 Lifecycle.Event.ON_DESTROY -> safeDestroy()
@@ -223,7 +282,7 @@ private fun RealAmapTextureLayer(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
-            clearPendingTileRefreshes()
+            clearPendingCallbacks()
             lifecycleOwner.lifecycle.removeObserver(observer)
             markerIconCache.clear()
             safeDestroy()
@@ -442,6 +501,7 @@ private fun RealAmapTextureLayer(
             if (viewW <= 0 || viewH <= 0) return@post
 
             runCatching {
+                aMap.setRenderMode(GLSurfaceView.RENDERMODE_CONTINUOUSLY)
                 if (focusPoints.size == 1) {
                     aMap.animateCamera(CameraUpdateFactory.newLatLngZoom(focusPoints.first(), 14f))
                 } else {
@@ -484,6 +544,7 @@ private fun CartographicDemoMapCanvas(
     selectedLegId: String?,
     isDarkMap: Boolean,
     recenterNonce: Int,
+    onMapCameraMoving: () -> Unit,
     onMapCameraMoved: () -> Unit,
     onMarkerTapped: (travelerId: String?) -> Unit,
     modifier: Modifier = Modifier
@@ -574,7 +635,7 @@ private fun CartographicDemoMapCanvas(
                 detectTransformGestures { _, pan, gestureZoom, _ ->
                     zoom = (zoom * gestureZoom).coerceIn(0.65f, 4.5f)
                     panOffset += pan
-                    onMapCameraMoved()
+                    onMapCameraMoving()
                 }
             }
             .pointerInput(trip, zoom, panOffset, lastCanvasSize) {

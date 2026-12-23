@@ -478,4 +478,49 @@ class TripViewModelTest {
             tmpDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun deleteSoleDefaultTripCreatesCleanBlankTripAndAllowsRemovingAllTravelers() {
+        val tmpDir = Files.createTempDirectory("vm_test_delete_sole_trip").toFile()
+        try {
+            val repo = LocalTripRepository(tmpDir, buildWebServiceKey = "")
+            val vm = createTestViewModel(repo, FakeRoutingClient())
+
+            val defaultTrip = vm.uiState.value.activeTrip
+            assertEquals(1, vm.uiState.value.trips.size)
+            assertTrue(defaultTrip.travelers.isNotEmpty())
+            assertTrue(defaultTrip.stops.isNotEmpty())
+
+            // Deleting the only default trip (Zhang San example) must succeed and produce a clean blank trip
+            vm.deleteTrip(defaultTrip.id)
+            repo.awaitPendingWritesForTest()
+
+            val afterDelete = vm.uiState.value
+            assertEquals(1, afterDelete.trips.size)
+            assertTrue(afterDelete.activeTrip.id != defaultTrip.id)
+            assertTrue(afterDelete.activeTrip.travelers.isEmpty())
+            assertTrue(afterDelete.activeTrip.stops.isEmpty())
+            assertTrue(afterDelete.legsById.isEmpty())
+
+            // Verify the blank trip persists on disk and does not resurrect Zhang San demo trip on reload
+            val verifyRepo = LocalTripRepository(tmpDir, buildWebServiceKey = "")
+            val reloaded = verifyRepo.loadAppState()
+            verifyRepo.close()
+            assertEquals(1, reloaded.trips.size)
+            assertEquals(afterDelete.activeTrip.id, reloaded.activeTripId)
+            assertTrue(reloaded.trips.first().travelers.isEmpty())
+
+            // Also verify adding then deleting the sole traveler is allowed
+            val origin = GuangzhouDemoData.guangzhouPoiPresets.first()
+            vm.addOrUpdateTraveler(null, "阿杰", origin, TransportMode.TRANSIT, 0xFF2563EB, 9 * 60)
+            assertEquals(1, vm.uiState.value.activeTrip.travelers.size)
+            val addedId = vm.uiState.value.activeTrip.travelers.first().id
+            vm.removeTraveler(addedId)
+            assertTrue(vm.uiState.value.activeTrip.travelers.isEmpty())
+
+            vm.onCleared()
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
 }

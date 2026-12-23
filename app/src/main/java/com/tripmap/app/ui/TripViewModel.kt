@@ -272,26 +272,40 @@ class TripViewModel(
     }
 
     fun deleteTrip(tripId: String) {
-        if (isStateLoaded && (appState.trips.size <= 1 || appState.trips.none { it.id == tripId })) return
-        val targetTitle = appState.trips.firstOrNull { it.id == tripId }?.title ?: "行程"
+        if (isStateLoaded && appState.trips.none { it.id == tripId }) return
+        val targetTrip = appState.trips.firstOrNull { it.id == tripId }
+        val targetTitle = targetTrip?.title ?: "行程"
+        val fallbackCity = targetTrip?.city ?: "广州"
         val deletingActive = _uiState.value.activeTrip.id == tripId
+        var createdBlankReplacement = false
 
         val changed = commitAppStateMutation { s ->
-            if (s.trips.size <= 1 || s.trips.none { it.id == tripId }) {
+            if (s.trips.none { it.id == tripId }) {
                 s
             } else {
                 val remaining = s.trips.filterNot { it.id == tripId }
-                val nextActiveId = if (s.activeTripId == tripId) remaining.first().id else s.activeTripId
-                s.copy(trips = remaining, activeTripId = nextActiveId)
+                if (remaining.isEmpty()) {
+                    createdBlankReplacement = true
+                    val blankTrip = GuangzhouDemoData.createBlankTrip(title = "新行程", city = fallbackCity)
+                    s.copy(trips = listOf(blankTrip), activeTripId = blankTrip.id)
+                } else {
+                    val nextActiveId = if (s.activeTripId == tripId) remaining.first().id else s.activeTripId
+                    s.copy(trips = remaining, activeTripId = nextActiveId)
+                }
             }
         }
         if (!changed) return
 
         val remaining = appState.trips
         val nextActive = remaining.firstOrNull { it.id == appState.activeTripId } ?: remaining.first()
+        val banner = if (createdBlankReplacement) {
+            "已删除「$targetTitle」，已为你创建空白行程"
+        } else {
+            "已删除行程「$targetTitle」"
+        }
 
         _uiState.update { state ->
-            if (deletingActive) {
+            if (deletingActive || createdBlankReplacement) {
                 state.copy(
                     trips = remaining,
                     activeTrip = nextActive,
@@ -301,16 +315,16 @@ class TripViewModel(
                     lastRoutingError = null,
                     poiResults = GuangzhouDemoData.presetsForCity(nextActive.city),
                     schedule = ScheduleCalculator.calculate(nextActive, emptyMap()),
-                    statusBanner = "已删除行程「$targetTitle」"
+                    statusBanner = banner
                 )
             } else {
                 state.copy(
                     trips = remaining,
-                    statusBanner = "已删除行程「$targetTitle」"
+                    statusBanner = banner
                 )
             }
         }
-        if (deletingActive) {
+        if ((deletingActive || createdBlankReplacement) && nextActive.stops.isNotEmpty() && nextActive.travelers.isNotEmpty()) {
             recomputeMissingLegs(forceRefresh = false)
         }
     }
@@ -416,7 +430,7 @@ class TripViewModel(
 
     fun removeTraveler(travelerId: String) {
         updateActiveTrip(recomputeLegs = true) { trip ->
-            if (trip.travelers.size <= 1) return@updateActiveTrip trip
+            if (trip.travelers.none { it.id == travelerId }) return@updateActiveTrip trip
             trip.copy(
                 travelers = trip.travelers.filterNot { it.id == travelerId },
                 selectedOptionIndices = trip.selectedOptionIndices.filterKeys { !it.startsWith("approach:$travelerId->") }

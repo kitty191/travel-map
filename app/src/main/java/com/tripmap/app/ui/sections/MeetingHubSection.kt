@@ -45,6 +45,8 @@ import com.tripmap.app.ui.glass.GlassInnerTile
 import com.tripmap.app.ui.glass.GlassPalette
 import com.tripmap.app.ui.glass.GlassSegmentedLens
 
+private val SCHEDULE_TIME_MODES = listOf(TimeScheduleMode.BACKWARD, TimeScheduleMode.FORWARD)
+
 @Composable
 fun MeetingHubSection(
     trip: Trip,
@@ -95,7 +97,7 @@ fun MeetingHubSection(
                 }
 
                 GlassSegmentedLens(
-                    options = listOf(TimeScheduleMode.BACKWARD, TimeScheduleMode.FORWARD),
+                    options = SCHEDULE_TIME_MODES,
                     selectedIndex = if (trip.timeMode == TimeScheduleMode.BACKWARD) 0 else 1,
                     onSelect = { idx ->
                         onChangeTimeMode(if (idx == 0) TimeScheduleMode.BACKWARD else TimeScheduleMode.FORWARD)
@@ -123,34 +125,39 @@ fun MeetingHubSection(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
                         .background(palette.accentBlue.copy(alpha = if (palette.isDark) 0.16f else 0.10f))
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                        .padding(horizontal = 10.dp, vertical = 9.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
                         Icon(
                             imageVector = TripIcons.Schedule,
                             contentDescription = null,
                             tint = palette.accentBlue,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(15.dp)
                         )
                         Text(
                             text = ScheduleCalculator.formatMinuteOfDay(trip.targetMeetMinuteOfDay),
-                            fontSize = 16.sp,
+                            fontSize = 15.5.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = palette.textPrimary,
+                            maxLines = 1,
+                            softWrap = false,
                             style = TextStyle(fontFeatureSettings = "tnum")
                         )
                         Text(
-                            text = "准时碰头",
-                            fontSize = 12.sp,
-                            color = palette.textSecondary
+                            text = "碰头",
+                            fontSize = 11.5.sp,
+                            color = palette.textSecondary,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                         SoftActionChip("-15m", palette) { onAdjustMeetTime(-15) }
                         SoftActionChip("+15m", palette) { onAdjustMeetTime(+15) }
                         SoftActionChip("缓冲${trip.bufferMinutes}m", palette) {

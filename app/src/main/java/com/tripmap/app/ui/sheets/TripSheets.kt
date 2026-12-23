@@ -1,9 +1,13 @@
 package com.tripmap.app.ui.sheets
 
 import android.os.Build
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -37,6 +42,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -45,9 +52,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tripmap.app.engine.ScheduleCalculator
@@ -68,6 +80,7 @@ import com.tripmap.app.ui.glass.GlassInnerTile
 import com.tripmap.app.ui.glass.GlassPalette
 import com.tripmap.app.ui.glass.GlassSegmentedLens
 import com.tripmap.app.ui.glass.GlassSlideToNavigate
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 private val NullablePoiPlaceSaver = listSaver<PoiPlace?, String>(
@@ -792,10 +805,11 @@ fun TripSwitcherSheet(
     var editingTripId by rememberSaveable { mutableStateOf<String?>(null) }
     var editTitle by rememberSaveable { mutableStateOf("") }
     var editCity by rememberSaveable { mutableStateOf("") }
+    var revealedTripId by remember { mutableStateOf<String?>(null) }
 
     GlassBottomModalSheet(
         title = "我的旅行规划",
-        subtitle = "点击切换行程，可重命名或删除旧规划",
+        subtitle = "点击切换行程 · 左滑行程卡片可删除",
         palette = palette,
         onDismiss = onDismiss
     ) {
@@ -806,95 +820,40 @@ fun TripSwitcherSheet(
             trips.forEach { t ->
                 val isCurrent = t.id == activeTripId
                 val isEditing = editingTripId == t.id
-                GlassInnerTile(
-                    palette = palette,
-                    cornerRadius = 16.dp,
-                    accentHighlight = if (isCurrent) palette.accentBlue else null,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(enabled = !isEditing) { onSelect(t.id) }
-                ) {
-                    if (isEditing) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                GlassPillInput(
-                                    value = editTitle,
-                                    onValueChange = { editTitle = it },
-                                    placeholder = "行程名称",
-                                    palette = palette,
-                                    modifier = Modifier.weight(1.5f)
-                                )
-                                GlassPillInput(
-                                    value = editCity,
-                                    onValueChange = { editCity = it },
-                                    placeholder = "城市",
-                                    palette = palette,
-                                    modifier = Modifier.weight(0.75f)
-                                )
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.End,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                SoftActionChip("取消", palette) { editingTripId = null }
-                                Spacer(modifier = Modifier.width(8.dp))
-                                SoftActionChip("保存", palette) {
-                                    onRename(t.id, editTitle, editCity)
-                                    editingTripId = null
-                                }
-                            }
-                        }
-                    } else {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(t.title, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = palette.textPrimary)
-                                Text("${t.city} · ${t.travelers.size}人 · ${t.stops.size}个途经点", fontSize = 12.sp, color = palette.textSecondary)
-                            }
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Edit,
-                                    contentDescription = "重命名行程",
-                                    tint = palette.textMuted,
-                                    modifier = Modifier
-                                        .size(18.dp)
-                                        .clickable {
-                                            editingTripId = t.id
-                                            editTitle = t.title
-                                            editCity = t.city
-                                        }
-                                )
-                                if (trips.size > 1) {
-                                    Icon(
-                                        imageVector = TripIcons.DeleteOutline,
-                                        contentDescription = "删除行程",
-                                        tint = Color(0xFFEF4444).copy(alpha = 0.85f),
-                                        modifier = Modifier
-                                            .size(18.dp)
-                                            .clickable { onDelete(t.id) }
-                                    )
-                                }
-                                if (isCurrent) {
-                                    Icon(Icons.Rounded.Check, contentDescription = null, tint = palette.accentBlue, modifier = Modifier.size(18.dp))
-                                }
-                            }
-                        }
-                    }
-                }
+                SwipeableTripRow(
+                    trip = t,
+                    isCurrent = isCurrent,
+                    isEditing = isEditing,
+                    isRevealed = revealedTripId == t.id,
+                    onRevealChange = { open ->
+                        revealedTripId = if (open) t.id else if (revealedTripId == t.id) null else revealedTripId
+                    },
+                    onSelect = {
+                        revealedTripId = null
+                        onSelect(t.id)
+                    },
+                    onStartEdit = {
+                        revealedTripId = null
+                        editingTripId = t.id
+                        editTitle = t.title
+                        editCity = t.city
+                    },
+                    onDelete = {
+                        revealedTripId = null
+                        if (editingTripId == t.id) editingTripId = null
+                        onDelete(t.id)
+                    },
+                    editTitle = editTitle,
+                    editCity = editCity,
+                    onEditTitleChange = { editTitle = it },
+                    onEditCityChange = { editCity = it },
+                    onCancelEdit = { editingTripId = null },
+                    onSaveEdit = {
+                        onRename(t.id, editTitle, editCity)
+                        editingTripId = null
+                    },
+                    palette = palette
+                )
             }
 
             HorizontalDivider(color = palette.divider)
@@ -931,6 +890,212 @@ fun TripSwitcherSheet(
 }
 
 @Composable
+private fun SwipeableTripRow(
+    trip: Trip,
+    isCurrent: Boolean,
+    isEditing: Boolean,
+    isRevealed: Boolean,
+    onRevealChange: (Boolean) -> Unit,
+    onSelect: () -> Unit,
+    onStartEdit: () -> Unit,
+    onDelete: () -> Unit,
+    editTitle: String,
+    editCity: String,
+    onEditTitleChange: (String) -> Unit,
+    onEditCityChange: (String) -> Unit,
+    onCancelEdit: () -> Unit,
+    onSaveEdit: () -> Unit,
+    palette: GlassPalette
+) {
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val coroutineScope = rememberCoroutineScope()
+    val revealPx = with(density) { 82.dp.toPx() }
+    val offsetX = remember(trip.id) { Animatable(0f) }
+
+    LaunchedEffect(isRevealed, isEditing, revealPx) {
+        val target = if (isRevealed && !isEditing) -revealPx else 0f
+        offsetX.animateTo(
+            targetValue = target,
+            animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium)
+        )
+    }
+
+    val shape = RoundedCornerShape(16.dp)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+    ) {
+        if (!isEditing && offsetX.value < -0.5f) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(Color(0xFFEF4444))
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onDelete()
+                    }
+                    .padding(end = 20.dp),
+                contentAlignment = Alignment.CenterEnd
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Icon(
+                        imageVector = TripIcons.DeleteOutline,
+                        contentDescription = "删除行程",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = "删除",
+                        color = Color.White,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .offset { IntOffset(offsetX.value.roundToInt(), 0) }
+                .clip(shape)
+                .background(
+                    if (palette.isDark) Color(0xFF1E293B)
+                    else Color.White
+                )
+                .border(
+                    width = if (isCurrent) 1.2.dp else 0.75.dp,
+                    color = if (isCurrent) palette.accentBlue else palette.innerTileBorder,
+                    shape = shape
+                )
+                .then(
+                    if (!isEditing) {
+                        Modifier.pointerInput(trip.id, revealPx) {
+                            detectHorizontalDragGestures(
+                                onDragEnd = {
+                                    val shouldOpen = offsetX.value < -revealPx * 0.36f
+                                    if (shouldOpen != isRevealed) {
+                                        if (shouldOpen) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                        onRevealChange(shouldOpen)
+                                    }
+                                    coroutineScope.launch {
+                                        offsetX.animateTo(
+                                            targetValue = if (shouldOpen) -revealPx else 0f,
+                                            animationSpec = spring(
+                                                dampingRatio = 0.78f,
+                                                stiffness = Spring.StiffnessMedium
+                                            )
+                                        )
+                                    }
+                                },
+                                onDragCancel = {
+                                    coroutineScope.launch {
+                                        offsetX.animateTo(if (isRevealed) -revealPx else 0f)
+                                    }
+                                },
+                                onHorizontalDrag = { change, dragAmount ->
+                                    change.consume()
+                                    val next = (offsetX.value + dragAmount).coerceIn(-revealPx * 1.15f, 0f)
+                                    coroutineScope.launch { offsetX.snapTo(next) }
+                                }
+                            )
+                        }
+                    } else {
+                        Modifier
+                    }
+                )
+                .clickable(enabled = !isEditing) {
+                    if (isRevealed) {
+                        onRevealChange(false)
+                    } else {
+                        onSelect()
+                    }
+                }
+        ) {
+            if (isEditing) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        GlassPillInput(
+                            value = editTitle,
+                            onValueChange = onEditTitleChange,
+                            placeholder = "行程名称",
+                            palette = palette,
+                            modifier = Modifier.weight(1.5f)
+                        )
+                        GlassPillInput(
+                            value = editCity,
+                            onValueChange = onEditCityChange,
+                            placeholder = "城市",
+                            palette = palette,
+                            modifier = Modifier.weight(0.75f)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SoftActionChip("取消", palette, onClick = onCancelEdit)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        SoftActionChip("保存", palette, onClick = onSaveEdit)
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(trip.title, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = palette.textPrimary)
+                        Text(
+                            text = "${trip.city} · ${trip.travelers.size}人 · ${trip.stops.size}个途经点",
+                            fontSize = 12.sp,
+                            color = palette.textSecondary
+                        )
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Edit,
+                            contentDescription = "重命名行程",
+                            tint = palette.textMuted,
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clickable { onStartEdit() }
+                        )
+                        if (isCurrent) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = palette.accentBlue,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun SettingsSheet(
     customWebKey: String,
     hasBuildAndroidKey: Boolean,
@@ -951,7 +1116,7 @@ fun SettingsSheet(
 
     GlassBottomModalSheet(
         title = "高德 Key 与材质引擎",
-        subtitle = if (agslActive) "Android ${Build.VERSION.RELEASE} · AGSL 光学折射已激活" else "兼容磨砂模式",
+        subtitle = if (agslActive) "Android ${Build.VERSION.RELEASE} · 高帧原生底图 + 轻透磨砂材质" else "兼容磨砂模式",
         palette = palette,
         onDismiss = onDismiss
     ) {

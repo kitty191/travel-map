@@ -1,7 +1,9 @@
 package com.tripmap.app.model
 
+import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
 
+@Immutable
 @Serializable
 data class LatLngPoint(
     val lat: Double,
@@ -33,6 +35,7 @@ enum class LegType {
     SHARED
 }
 
+@Immutable
 @Serializable
 data class PoiPlace(
     val id: String,
@@ -41,6 +44,7 @@ data class PoiPlace(
     val point: LatLngPoint
 )
 
+@Immutable
 @Serializable
 data class Traveler(
     val id: String,
@@ -51,6 +55,7 @@ data class Traveler(
     val departMinuteOfDay: Int = 9 * 60 + 30
 )
 
+@Immutable
 @Serializable
 data class TripStop(
     val id: String,
@@ -61,6 +66,7 @@ data class TripStop(
     val note: String = ""
 )
 
+@Immutable
 @Serializable
 data class RouteStep(
     val instruction: String,
@@ -69,6 +75,7 @@ data class RouteStep(
     val durationSec: Int = 0
 )
 
+@Immutable
 @Serializable
 data class TransitPlanOption(
     val label: String,
@@ -81,6 +88,7 @@ data class TransitPlanOption(
     val steps: List<RouteStep>
 )
 
+@Immutable
 @Serializable
 data class ComputedLeg(
     val id: String,
@@ -102,6 +110,7 @@ data class ComputedLeg(
     val isLiveAmapData: Boolean = false
 )
 
+@Immutable
 @Serializable
 data class Trip(
     val id: String,
