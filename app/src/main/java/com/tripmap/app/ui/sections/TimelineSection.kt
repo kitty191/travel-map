@@ -57,6 +57,7 @@ fun TimelineLegCard(
     onOpenDetail: () -> Unit,
     onLaunchNav: () -> Unit
 ) {
+    val isZeroDistanceLeg = leg.durationSec <= 0 && leg.distanceMeters <= 80
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
@@ -64,13 +65,13 @@ fun TimelineLegCard(
         Box(
             modifier = Modifier
                 .width(54.dp)
-                .height(74.dp),
+                .height(if (isZeroDistanceLeg) 44.dp else 74.dp),
             contentAlignment = Alignment.Center
         ) {
             Box(
                 modifier = Modifier
                     .width(2.5.dp)
-                    .height(74.dp)
+                    .height(if (isZeroDistanceLeg) 44.dp else 74.dp)
                     .clip(CircleShape)
                     .background(palette.accentBlue.copy(alpha = if (isFocused) 0.90f else 0.34f))
             )
@@ -82,58 +83,82 @@ fun TimelineLegCard(
             accentHighlight = if (isFocused) palette.accentBlue else null,
             modifier = Modifier
                 .weight(1f)
-                .clickable { onOpenDetail() }
+                .then(if (isZeroDistanceLeg) Modifier else Modifier.clickable { onOpenDetail() })
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+            if (isZeroDistanceLeg) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(
-                            text = if (leg.durationSec <= 0) "同地点 · 0分钟" else ScheduleCalculator.formatDurationMinutes(leg.durationSec),
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = palette.textPrimary
-                        )
-                        Text(
-                            text = "· ${ScheduleCalculator.formatDistance(leg.distanceMeters)} · ${leg.summary}",
-                            fontSize = 12.sp,
-                            color = palette.textSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    NavPillButton(color = palette.accentBlue, onClick = onLaunchNav)
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TransportModeLens(
-                        selected = leg.mode,
-                        accentColor = palette.accentBlue,
-                        isDark = palette.isDark,
-                        onSelect = onSelectMode
+                    Text(
+                        text = "同地点衔接 · 0分钟",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.accentEmerald
                     )
                     Text(
-                        text = "换乘详情 ›",
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.accentBlue
+                        text = "· 无需额外交通换乘",
+                        fontSize = 12.sp,
+                        color = palette.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = ScheduleCalculator.formatDurationMinutes(leg.durationSec),
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = palette.textPrimary
+                            )
+                            Text(
+                                text = "· ${ScheduleCalculator.formatDistance(leg.distanceMeters)} · ${leg.summary}",
+                                fontSize = 12.sp,
+                                color = palette.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        NavPillButton(color = palette.accentBlue, onClick = onLaunchNav)
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TransportModeLens(
+                            selected = leg.mode,
+                            accentColor = palette.accentBlue,
+                            isDark = palette.isDark,
+                            onSelect = onSelectMode
+                        )
+                        Text(
+                            text = "换乘详情 ›",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.accentBlue
+                        )
+                    }
                 }
             }
         }
@@ -158,7 +183,8 @@ fun TimelineStopRow(
     onMoveDown: () -> Unit,
     onDelete: () -> Unit
 ) {
-    val nodeColor = if (isFirst) palette.accentRose else palette.accentBlue
+    val isMeetStop = isFirst && isMultiTraveler
+    val nodeColor = if (isMeetStop) palette.accentRose else palette.accentBlue
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.Top
@@ -186,7 +212,7 @@ fun TimelineStopRow(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = if (isFirst) "★" else "${stopSchedule.index + 1}",
+                    text = if (isMeetStop) "★" else "${stopSchedule.index + 1}",
                     color = Color.White,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.ExtraBold
@@ -204,7 +230,7 @@ fun TimelineStopRow(
         GlassInnerTile(
             palette = palette,
             cornerRadius = 20.dp,
-            accentHighlight = if (isFirst) palette.accentRose else null,
+            accentHighlight = if (isMeetStop) palette.accentRose else null,
             modifier = Modifier
                 .weight(1f)
                 .clickable { onToggleExpand() }
@@ -234,14 +260,15 @@ fun TimelineStopRow(
                                 overflow = TextOverflow.Ellipsis
                             )
                             if (isFirst) {
+                                val firstTagColor = if (isMeetStop) palette.accentRose else palette.accentBlue
                                 Text(
-                                    text = if (isMultiTraveler) "汇合点" else "首站",
+                                    text = if (isMeetStop) "汇合点" else "首站",
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = palette.accentRose,
+                                    color = firstTagColor,
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(8.dp))
-                                        .background(palette.accentRose.copy(alpha = 0.14f))
+                                        .background(firstTagColor.copy(alpha = 0.14f))
                                         .padding(horizontal = 6.dp, vertical = 2.dp)
                                 )
                             }
@@ -271,7 +298,8 @@ fun TimelineStopRow(
                     ) {
                         val isZeroStay = stopSchedule.stop.stayMinutes <= 0
                         val badgeText = when {
-                            isZeroStay && isFirst -> "汇合即出发"
+                            isZeroStay && isMeetStop -> "汇合即出发"
+                            isZeroStay && isFirst -> "即停即走"
                             isZeroStay -> "途经即走"
                             stopSchedule.stop.stayMinutes >= 60 -> {
                                 val h = stopSchedule.stop.stayMinutes / 60

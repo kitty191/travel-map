@@ -9,6 +9,7 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import com.amap.api.maps.model.BitmapDescriptor
 import com.amap.api.maps.model.BitmapDescriptorFactory
+import com.tripmap.app.engine.ScheduleCalculator
 import kotlin.math.ceil
 
 /**
@@ -31,7 +32,7 @@ object MapMarkerBitmapFactory {
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             color = if (isDark) AndroidColor.WHITE else AndroidColor.rgb(15, 23, 42)
         }
-        val clipped = if (caption.length > 9) caption.take(8) + "…" else caption
+        val clipped = ScheduleCalculator.takeGraphemes(caption, 8, "…")
         val textW = labelPaint.measureText(clipped)
         val pillW = textW + 16f * d
         val pillH = 22f * d
@@ -96,7 +97,7 @@ object MapMarkerBitmapFactory {
             textAlign = Paint.Align.CENTER
         }
         val iy = orbCy - (initialPaint.descent() + initialPaint.ascent()) / 2f
-        canvas.drawText(initial.take(1), cx, iy, initialPaint)
+        canvas.drawText(ScheduleCalculator.firstGrapheme(initial), cx, iy, initialPaint)
 
         return BitmapDescriptorFactory.fromBitmap(bitmap)
     }
@@ -122,7 +123,7 @@ object MapMarkerBitmapFactory {
             else if (isDark) AndroidColor.rgb(56, 189, 248) else AndroidColor.rgb(37, 99, 235)
         }
 
-        val label = if (name.length > 8) name.take(7) + "…" else name
+        val label = ScheduleCalculator.takeGraphemes(name, 7, "…")
         val hasEta = etaText.isNotBlank()
         val titleW = titlePaint.measureText(label)
         val etaW = if (hasEta) etaPaint.measureText(etaText) else 0f

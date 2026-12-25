@@ -17,8 +17,11 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -63,6 +66,7 @@ import com.tripmap.app.engine.TripScheduleResult
 import com.tripmap.app.model.ComputedLeg
 import com.tripmap.app.model.LatLngPoint
 import com.tripmap.app.model.Trip
+import com.tripmap.app.navigation.CapturedBaseMap
 import com.tripmap.app.navigation.TripMapImageExporter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -87,29 +91,36 @@ import kotlin.math.sin
  */
 class MapSnapshotController {
     private val captureMutex = Mutex()
-    internal var captureHandler: (suspend (Trip, Map<String, ComputedLeg>, Boolean) -> Bitmap?)? = null
+    internal var captureHandler: (suspend (Trip, Map<String, ComputedLeg>, Boolean) -> CapturedBaseMap?)? = null
 
     suspend fun captureCleanRouteMap(
         trip: Trip,
         legsById: Map<String, ComputedLeg>,
         isDarkMap: Boolean
     ): Bitmap {
-        val raw = captureMutex.withLock {
+        val capturedBase = captureMutex.withLock {
             runCatching {
                 captureHandler?.invoke(trip, legsById, isDarkMap)
             }.getOrNull()
         }
         return withContext(Dispatchers.Default) {
-            val sourceBitmap = raw ?: TripMapImageExporter.renderFallbackVectorMap(
+            val baseMap = capturedBase ?: TripMapImageExporter.renderCleanVectorBaseMap(
                 trip = trip,
                 legsById = legsById,
                 isDarkMap = isDarkMap
             )
-            TripMapImageExporter.composeShareableMapPoster(
-                rawMapBitmap = sourceBitmap,
-                trip = trip,
-                isDarkMap = isDarkMap
-            )
+            try {
+                TripMapImageExporter.composeShareableMapPoster(
+                    captured = baseMap,
+                    trip = trip,
+                    legsById = legsById,
+                    isDarkMap = isDarkMap
+                )
+            } finally {
+                if (!baseMap.bitmap.isRecycled) {
+                    runCatching { baseMap.bitmap.recycle() }
+                }
+            }
         }
     }
 }
@@ -172,6 +183,22 @@ private class AmapRenderModeController(private val mapView: MapView) {
         restoreIdleImmediately()
         activeMap = null
     }
+}
+
+private fun hasMeaningfulCoordinateSpan(points: List<LatLng>): Boolean {
+    if (points.size < 2) return false
+    var minLat = points[0].latitude
+    var maxLat = minLat
+    var minLng = points[0].longitude
+    var maxLng = minLng
+    for (i in 1 until points.size) {
+        val p = points[i]
+        if (p.latitude < minLat) minLat = p.latitude
+        if (p.latitude > maxLat) maxLat = p.latitude
+        if (p.longitude < minLng) minLng = p.longitude
+        if (p.longitude > maxLng) maxLng = p.longitude
+    }
+    return (maxLat - minLat) >= 0.0008 || (maxLng - minLng) >= 0.0008
 }
 
 @Composable
@@ -263,6 +290,7 @@ private fun RealAmapTextureLayer(
     val mapView = remember { MapView(context) }
     val renderModeController = remember(mapView) { AmapRenderModeController(mapView) }
     var aMapRef by remember { mutableStateOf<AMap?>(null) }
+    var isCapturingSnapshot by remember { mutableStateOf(false) }
     val latestOnMapCameraMoving by rememberUpdatedState(onMapCameraMoving)
     val latestOnMapCameraMoved by rememberUpdatedState(onMapCameraMoved)
     val latestOnMarkerTapped by rememberUpdatedState(onMarkerTapped)
@@ -395,6 +423,7 @@ private fun RealAmapTextureLayer(
     }
 
     LaunchedEffect(isDarkMap, aMapRef) {
+        if (isCapturingSnapshot) return@LaunchedEffect
         val aMap = aMapRef ?: return@LaunchedEffect
         renderModeController.boostRenderMode()
         aMap.mapType = if (isDarkMap) AMap.MAP_TYPE_NIGHT else AMap.MAP_TYPE_NORMAL
@@ -404,6 +433,7 @@ private fun RealAmapTextureLayer(
 
     // Effect 1: Draw markers & polylines (does NOT depend on bottomSheetFraction or recenterNonce!)
     LaunchedEffect(trip, legsById, schedule, selectedTravelerId, selectedLegId, isDarkMap, aMapRef) {
+        if (isCapturingSnapshot) return@LaunchedEffect
         val aMap = aMapRef ?: return@LaunchedEffect
         renderModeController.boostRenderMode()
         renderAmapOverlays(
@@ -422,7 +452,10 @@ private fun RealAmapTextureLayer(
         onMapCameraMoved()
     }
 
-    // Register clean zero-timestamp snapshot capture handler for ShareTripSheet
+    // Register clean basemap + exact projected coordinates capture handler for ShareTripSheet.
+    // Captures a pure, uncluttered AMap geographic basemap (zero raw SDK pins) and projects all
+    // origins, stops, and polylines via aMap.projection so TripMapImageExporter can render
+    // crisp poster-grade routes, directional arrows, transport badges, and collision-free pins.
     DisposableEffect(snapshotController, mapView, aMapRef) {
         snapshotController?.captureHandler = handler@{ captureTrip, captureLegs, captureDark ->
             withContext(Dispatchers.Main) {
@@ -432,25 +465,14 @@ private fun RealAmapTextureLayer(
                 if (viewW <= 0 || viewH <= 0) return@withContext null
 
                 val prevCamera = aMap.cameraPosition
-                val prevMapType = aMap.mapType
+                isCapturingSnapshot = true
                 try {
                     val targetMapType = if (captureDark) AMap.MAP_TYPE_NIGHT else AMap.MAP_TYPE_NORMAL
                     if (aMap.mapType != targetMapType) {
                         aMap.mapType = targetMapType
                     }
-                    // Redraw clean route markers with ZERO timestamps and full-route focus
-                    renderAmapOverlays(
-                        context = context,
-                        aMap = aMap,
-                        markerIconCache = markerIconCache,
-                        trip = captureTrip,
-                        legsById = captureLegs,
-                        schedule = ScheduleCalculator.calculate(captureTrip, captureLegs),
-                        selectedTravelerId = null,
-                        selectedLegId = null,
-                        isDarkMap = captureDark,
-                        showEtaOnStops = false
-                    )
+                    // Clear raw SDK markers/polylines so the captured basemap is 100% pure geography
+                    aMap.clear()
 
                     val exportPoints = buildList<LatLng> {
                         captureTrip.travelers.forEach { add(LatLng(it.origin.point.lat, it.origin.point.lng)) }
@@ -460,22 +482,23 @@ private fun RealAmapTextureLayer(
                         }
                     }
 
+                    val cropW = minOf(viewW, (viewH * TripMapImageExporter.MAP_WINDOW_ASPECT).toInt()).coerceAtLeast(1)
+                    val cropH = minOf(viewH, (cropW / TripMapImageExporter.MAP_WINDOW_ASPECT).toInt()).coerceAtLeast(1)
+                    val cropLeft = ((viewW - cropW) / 2).coerceAtLeast(0)
+                    val cropTop = ((viewH - cropH) / 2).coerceAtLeast(0)
+                    val cropBottom = (viewH - cropTop - cropH).coerceAtLeast(0)
+
                     renderModeController.boostRenderMode()
-                    if (exportPoints.size == 1) {
+                    if (exportPoints.isNotEmpty() && !hasMeaningfulCoordinateSpan(exportPoints)) {
                         aMap.moveCamera(CameraUpdateFactory.newLatLngZoom(exportPoints.first(), 14.5f))
                     } else if (exportPoints.size >= 2) {
                         val boundsBuilder = LatLngBounds.Builder()
                         exportPoints.forEach { boundsBuilder.include(it) }
-                        // Frame routes strictly inside the centered poster crop window (3:4 portrait or
-                        // 4:3 landscape on wide/foldable screens), leaving clean margins for header & legend.
-                        val cropW = minOf(viewW, (viewH * 4f / 3f).toInt())
-                        val cropH = minOf(viewH, (cropW * 4f / 3f).toInt())
-                        val cropLeft = ((viewW - cropW) / 2).coerceAtLeast(0)
-                        val cropTop = ((viewH - cropH) / 2).coerceAtLeast(0)
-                        val cropBottom = (viewH - cropTop - cropH).coerceAtLeast(0)
-                        val sidePad = (cropLeft + (cropW * 0.13f).toInt()).coerceIn(48, (viewW * 0.42f).toInt())
-                        val topPad = (cropTop + (cropH * 0.19f).toInt()).coerceIn(80, (viewH * 0.42f).toInt())
-                        val bottomPad = (cropBottom + (cropH * 0.27f).toInt()).coerceIn(100, (viewH * 0.45f).toInt())
+                        // Frame all route points inside the middle 68% of the map window so
+                        // collision-free callout pills have plenty of margin on all 4 sides.
+                        val sidePad = (cropLeft + (cropW * 0.16f).toInt()).coerceIn(48, (viewW * 0.42f).toInt())
+                        val topPad = (cropTop + (cropH * 0.17f).toInt()).coerceIn(60, (viewH * 0.42f).toInt())
+                        val bottomPad = (cropBottom + (cropH * 0.17f).toInt()).coerceIn(60, (viewH * 0.42f).toInt())
                         runCatching {
                             aMap.moveCamera(
                                 CameraUpdateFactory.newLatLngBoundsRect(
@@ -489,10 +512,10 @@ private fun RealAmapTextureLayer(
                         }
                     }
 
-                    // Give GLSurfaceView time to render the newly framed tiles & zero-time pins
-                    delay(520L)
+                    // Give GLSurfaceView time to render the clean geographic tiles at target framing
+                    delay(540L)
 
-                    withTimeoutOrNull(3500L) {
+                    val rawBmp = withTimeoutOrNull(3500L) {
                         suspendCancellableCoroutine<Bitmap?> { cont ->
                             val resumed = AtomicBoolean(false)
                             fun finish(bmp: Bitmap?) {
@@ -510,7 +533,64 @@ private fun RealAmapTextureLayer(
                                 }
                             })
                         }
+                    } ?: return@withContext null
+
+                    val projection = aMap.projection ?: return@withContext null
+                    fun projectNorm(pt: LatLngPoint): Pair<Float, Float>? {
+                        val sp = runCatching { projection.toScreenLocation(LatLng(pt.lat, pt.lng)) }.getOrNull()
+                            ?: return null
+                        return ((sp.x.toFloat() - cropLeft) / cropW.toFloat()) to
+                            ((sp.y.toFloat() - cropTop) / cropH.toFloat())
                     }
+
+                    val travelerOriginNorm = buildMap {
+                        captureTrip.travelers.forEach { t ->
+                            projectNorm(t.origin.point)?.let { put(t.id, it) }
+                        }
+                    }
+                    val stopNorm = buildMap {
+                        captureTrip.stops.forEach { s ->
+                            projectNorm(s.point)?.let { put(s.id, it) }
+                        }
+                    }
+                    val legPolylinesNorm = buildMap {
+                        val firstStop = captureTrip.stops.firstOrNull()
+                        captureTrip.travelers.forEach { t ->
+                            if (firstStop != null) {
+                                val key = captureTrip.approachLegKey(t.id, firstStop.id)
+                                val pts = captureLegs[key]?.polyline?.takeIf { it.size >= 2 }
+                                    ?: listOf(t.origin.point, firstStop.point)
+                                val projected = pts.mapNotNull(::projectNorm)
+                                if (projected.size >= 2) put(key, projected)
+                            }
+                        }
+                        for (i in 0 until captureTrip.stops.lastIndex) {
+                            val from = captureTrip.stops[i]
+                            val to = captureTrip.stops[i + 1]
+                            val key = captureTrip.sharedLegKey(from.id, to.id)
+                            val pts = captureLegs[key]?.polyline?.takeIf { it.size >= 2 }
+                                ?: listOf(from.point, to.point)
+                            val projected = pts.mapNotNull(::projectNorm)
+                            if (projected.size >= 2) put(key, projected)
+                        }
+                    }
+
+                    val sx = rawBmp.width.toFloat() / viewW.toFloat()
+                    val sy = rawBmp.height.toFloat() / viewH.toFloat()
+                    val bmpCropRect = android.graphics.Rect(
+                        (cropLeft * sx).toInt().coerceIn(0, (rawBmp.width - 1).coerceAtLeast(0)),
+                        (cropTop * sy).toInt().coerceIn(0, (rawBmp.height - 1).coerceAtLeast(0)),
+                        ((cropLeft + cropW) * sx).toInt().coerceIn(1, rawBmp.width.coerceAtLeast(1)),
+                        ((cropTop + cropH) * sy).toInt().coerceIn(1, rawBmp.height.coerceAtLeast(1))
+                    )
+
+                    CapturedBaseMap(
+                        bitmap = rawBmp,
+                        cropRect = bmpCropRect,
+                        travelerOriginNorm = travelerOriginNorm,
+                        stopNorm = stopNorm,
+                        legPolylinesNorm = legPolylinesNorm
+                    )
                 } finally {
                     // Restore normal interactive overlays & user's previous camera position
                     runCatching {
@@ -529,14 +609,13 @@ private fun RealAmapTextureLayer(
                         val desiredMapType = if (latestIsDarkMap) AMap.MAP_TYPE_NIGHT else AMap.MAP_TYPE_NORMAL
                         if (aMap.mapType != desiredMapType) {
                             aMap.mapType = desiredMapType
-                        } else if (aMap.mapType != prevMapType && prevMapType == desiredMapType) {
-                            aMap.mapType = prevMapType
                         }
                         if (prevCamera != null) {
                             aMap.moveCamera(CameraUpdateFactory.newCameraPosition(prevCamera))
                         }
                         renderModeController.scheduleIdleRenderMode(400L)
                     }
+                    isCapturingSnapshot = false
                 }
             }
         }
@@ -592,6 +671,7 @@ private fun RealAmapTextureLayer(
         recenterNonce,
         aMapRef
     ) {
+        if (isCapturingSnapshot) return@LaunchedEffect
         val aMap = aMapRef ?: return@LaunchedEffect
         val focusPoints = buildList<LatLng> {
             when {
@@ -632,8 +712,17 @@ private fun RealAmapTextureLayer(
 
             runCatching {
                 renderModeController.boostRenderMode()
-                if (focusPoints.size == 1) {
-                    aMap.animateCamera(CameraUpdateFactory.newLatLngZoom(focusPoints.first(), 14f))
+                if (!hasMeaningfulCoordinateSpan(focusPoints)) {
+                    val anchor = focusPoints.first()
+                    val southOffset = if (bottomSheetFraction > 0.25f) {
+                        0.0042 * (bottomSheetFraction.coerceAtMost(0.56f) / 0.54f)
+                    } else 0.0
+                    aMap.animateCamera(
+                        CameraUpdateFactory.newLatLngZoom(
+                            LatLng(anchor.latitude - southOffset, anchor.longitude),
+                            14.5f
+                        )
+                    )
                 } else {
                     val boundsBuilder = LatLngBounds.Builder()
                     focusPoints.forEach { boundsBuilder.include(it) }
@@ -682,6 +771,7 @@ private fun renderAmapOverlays(
     aMap.clear()
 
     val hasFocus = selectedTravelerId != null || selectedLegId != null
+    val isMultiTraveler = trip.travelers.size >= 2
 
     // Traveler approach routes (dashed colored polylines + cached custom avatar pins)
     trip.travelers.forEach { traveler ->
@@ -711,7 +801,8 @@ private fun renderAmapOverlays(
 
         val originLatLng = LatLng(traveler.origin.point.lat, traveler.origin.point.lng)
         val caption = "${traveler.name}·${traveler.origin.name}"
-        val iconCacheKey = "t:${traveler.name.take(1)}|$caption|${traveler.colorHex}|$focused|$isDarkMap"
+        val initialGlyph = ScheduleCalculator.firstGrapheme(traveler.name)
+        val iconCacheKey = "t:$initialGlyph|$caption|${traveler.colorHex}|$focused|$isDarkMap"
         val icon = markerIconCache.getOrPut(iconCacheKey) {
             MapMarkerBitmapFactory.createTravelerMarker(
                 context = context,
@@ -779,7 +870,7 @@ private fun renderAmapOverlays(
         } else {
             ScheduleCalculator.formatMinuteOfDay(stopSched.arriveMinute)
         }
-        val isMeet = stopSched.index == 0
+        val isMeet = stopSched.index == 0 && isMultiTraveler
         val iconCacheKey = "s:${stopSched.index + 1}|${stopSched.stop.name}|$eta|$isMeet|$isDarkMap"
         val icon = markerIconCache.getOrPut(iconCacheKey) {
             MapMarkerBitmapFactory.createStopMarker(
@@ -817,8 +908,9 @@ private fun CartographicDemoMapCanvas(
     val density = LocalDensity.current.density
     var zoom by remember { mutableFloatStateOf(1.0f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
+    val isMultiTraveler = trip.travelers.size >= 2
 
-    LaunchedEffect(recenterNonce, trip.id) {
+    LaunchedEffect(recenterNonce, trip.id, trip.stops.size, trip.travelers.size) {
         zoom = 1.0f
         panOffset = Offset.Zero
         onMapCameraMoved()
@@ -896,6 +988,13 @@ private fun CartographicDemoMapCanvas(
         modifier = modifier
             .fillMaxSize()
             .background(mapBgBrush)
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    waitForUpOrCancellation()
+                    onMapCameraMoved()
+                }
+            }
             .pointerInput(Unit) {
                 detectTransformGestures { _, pan, gestureZoom, _ ->
                     zoom = (zoom * gestureZoom).coerceIn(0.65f, 4.5f)
@@ -1172,9 +1271,9 @@ private fun CartographicDemoMapCanvas(
                     labelPaint.textSize = 11.5f * density
                     labelPaint.color = AndroidColor.WHITE
                     val iy = pos.y - (labelPaint.descent() + labelPaint.ascent()) / 2f
-                    drawText(traveler.name.take(1), pos.x, iy, labelPaint)
+                    drawText(ScheduleCalculator.firstGrapheme(traveler.name), pos.x, iy, labelPaint)
 
-                    val tag = "${traveler.name}·${traveler.origin.name.take(6)}"
+                    val tag = "${traveler.name}·${ScheduleCalculator.takeGraphemes(traveler.origin.name, 6)}"
                     labelPaint.textSize = 10.5f * density
                     labelPaint.textAlign = Paint.Align.LEFT
                     val tw = labelPaint.measureText(tag)
@@ -1201,7 +1300,7 @@ private fun CartographicDemoMapCanvas(
             // Numbered Stop Pill Callouts
             schedule.stopSchedules.forEach { stopSched ->
                 val pos = project(stopSched.stop.point)
-                val isMeet = stopSched.index == 0
+                val isMeet = stopSched.index == 0 && isMultiTraveler
                 val pinColor = if (isMeet) Color(0xFFE11D48) else sharedCoreColor
 
                 drawCircle(color = pinColor.copy(alpha = 0.25f), radius = 11f * density, center = pos)
@@ -1214,7 +1313,7 @@ private fun CartographicDemoMapCanvas(
                     } else {
                         ScheduleCalculator.formatMinuteOfDay(stopSched.arriveMinute)
                     }
-                    val title = stopSched.stop.name.take(7)
+                    val title = ScheduleCalculator.takeGraphemes(stopSched.stop.name, 7)
                     labelPaint.textSize = 11f * density
                     labelPaint.textAlign = Paint.Align.LEFT
                     val titleW = labelPaint.measureText(title)

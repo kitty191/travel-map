@@ -81,12 +81,19 @@ class TripViewModel(
     private val pendingMutations = mutableListOf<(LocalAppState) -> LocalAppState>()
     private var pendingClearRouteCache: Boolean = false
     private var routingGeneration: Long = 0L
+    private var poiSearchGeneration: Long = 0L
 
     private val _uiState = MutableStateFlow(buildUiStateFromAppState(appState))
     val uiState: StateFlow<TripUiState> = _uiState.asStateFlow()
 
     private var routingJob: Job? = null
     private var poiSearchJob: Job? = null
+
+    private fun cancelActivePoiSearch() {
+        poiSearchGeneration++
+        poiSearchJob?.cancel()
+        poiSearchJob = null
+    }
 
     init {
         scope.launch {
@@ -220,6 +227,7 @@ class TripViewModel(
         val target = appState.trips.firstOrNull { it.id == appState.activeTripId } ?: return
         routingJob?.cancel()
         routingGeneration++
+        cancelActivePoiSearch()
         _uiState.update {
             it.copy(
                 activeTrip = target,
@@ -228,6 +236,7 @@ class TripViewModel(
                 selectedLegId = null,
                 lastRoutingError = null,
                 isRouting = false,
+                isSearchingPoi = false,
                 showCreateTripPrompt = false,
                 poiResults = GuangzhouDemoData.presetsForCity(target.city),
                 schedule = ScheduleCalculator.calculate(target, emptyMap())
@@ -248,6 +257,7 @@ class TripViewModel(
         }
         routingJob?.cancel()
         routingGeneration++
+        cancelActivePoiSearch()
         _uiState.update {
             it.copy(
                 trips = appState.trips,
@@ -257,6 +267,7 @@ class TripViewModel(
                 selectedLegId = null,
                 lastRoutingError = null,
                 isRouting = false,
+                isSearchingPoi = false,
                 showCreateTripPrompt = false,
                 poiResults = GuangzhouDemoData.presetsForCity(newTrip.city),
                 schedule = ScheduleCalculator.calculate(newTrip, emptyMap()),
@@ -289,10 +300,14 @@ class TripViewModel(
         val cityChanged = oldCity != renamed.city
         val isActive = _uiState.value.activeTrip.id == tripId
 
+        if (isActive && cityChanged) {
+            cancelActivePoiSearch()
+        }
         _uiState.update { state ->
             state.copy(
                 trips = appState.trips,
                 activeTrip = if (isActive) renamed else state.activeTrip,
+                isSearchingPoi = if (isActive && cityChanged) false else state.isSearchingPoi,
                 poiResults = if (isActive && cityChanged) GuangzhouDemoData.presetsForCity(renamed.city) else state.poiResults,
                 statusBanner = "已更新行程「${renamed.title}」"
             )
@@ -336,6 +351,7 @@ class TripViewModel(
         if (remaining.isEmpty()) {
             routingJob?.cancel()
             routingGeneration++
+            cancelActivePoiSearch()
             val placeholder = GuangzhouDemoData.createBlankTrip(title = "待创建行程", city = fallbackCity)
             _uiState.update { state ->
                 state.copy(
@@ -346,6 +362,7 @@ class TripViewModel(
                     selectedLegId = null,
                     lastRoutingError = null,
                     isRouting = false,
+                    isSearchingPoi = false,
                     showCreateTripPrompt = true,
                     poiResults = GuangzhouDemoData.presetsForCity(fallbackCity),
                     schedule = ScheduleCalculator.calculate(placeholder, emptyMap()),
@@ -359,6 +376,7 @@ class TripViewModel(
         if (deletingActive) {
             routingJob?.cancel()
             routingGeneration++
+            cancelActivePoiSearch()
         }
         _uiState.update { state ->
             if (deletingActive) {
@@ -370,6 +388,7 @@ class TripViewModel(
                     selectedLegId = null,
                     lastRoutingError = null,
                     isRouting = false,
+                    isSearchingPoi = false,
                     showCreateTripPrompt = false,
                     poiResults = GuangzhouDemoData.presetsForCity(nextActive.city),
                     schedule = ScheduleCalculator.calculate(nextActive, emptyMap()),
@@ -756,26 +775,38 @@ class TripViewModel(
     }
 
     fun searchPoi(keyword: String) {
+        val gen = ++poiSearchGeneration
         poiSearchJob?.cancel()
+        poiSearchJob = null
         if (keyword.isBlank()) {
             val presets = GuangzhouDemoData.presetsForCity(_uiState.value.activeTrip.city)
             _uiState.update { it.copy(poiResults = presets, isSearchingPoi = false) }
             return
         }
+        val targetTripId = _uiState.value.activeTrip.id
+        val targetCity = _uiState.value.activeTrip.city
+        val targetKey = _uiState.value.effectiveWebServiceKey
         poiSearchJob = scope.launch {
             if (poiDebounceMs > 0L) delay(poiDebounceMs)
-            _uiState.update { it.copy(isSearchingPoi = true) }
+            _uiState.update { state ->
+                if (gen != poiSearchGeneration || state.activeTrip.id != targetTripId) state
+                else state.copy(isSearchingPoi = true)
+            }
             val result = routingClient.searchPoi(
                 keyword = keyword,
-                city = _uiState.value.activeTrip.city,
-                webServiceKey = _uiState.value.effectiveWebServiceKey
+                city = targetCity,
+                webServiceKey = targetKey
             )
             _uiState.update { state ->
-                state.copy(
-                    poiResults = result.places,
-                    isSearchingPoi = false,
-                    statusBanner = result.liveErrorMessage ?: state.statusBanner
-                )
+                if (gen != poiSearchGeneration || state.activeTrip.id != targetTripId) {
+                    state
+                } else {
+                    state.copy(
+                        poiResults = result.places,
+                        isSearchingPoi = false,
+                        statusBanner = result.liveErrorMessage ?: state.statusBanner
+                    )
+                }
             }
         }
     }
@@ -795,6 +826,7 @@ class TripViewModel(
             }
             routingJob?.cancel()
             routingGeneration++
+            cancelActivePoiSearch()
             _uiState.update {
                 it.copy(
                     trips = appState.trips,
@@ -804,6 +836,7 @@ class TripViewModel(
                     selectedLegId = null,
                     lastRoutingError = null,
                     isRouting = false,
+                    isSearchingPoi = false,
                     showCreateTripPrompt = false,
                     poiResults = GuangzhouDemoData.presetsForCity(imported.city),
                     schedule = ScheduleCalculator.calculate(imported, emptyMap()),
@@ -901,19 +934,46 @@ class TripViewModel(
         repository.close()
     }
 
+    private fun sanitizeTripLegMaps(trip: Trip): Trip {
+        val validSharedKeys = buildSet {
+            for (i in 0 until trip.stops.lastIndex) {
+                add(trip.sharedLegKey(trip.stops[i].id, trip.stops[i + 1].id))
+            }
+        }
+        val validAllKeys = computeValidLegKeys(trip)
+        val cleanedModes = if (trip.sharedLegModes.keys.all { it in validSharedKeys }) {
+            trip.sharedLegModes
+        } else {
+            trip.sharedLegModes.filterKeys { it in validSharedKeys }
+        }
+        val cleanedOptions = if (trip.selectedOptionIndices.keys.all { it in validAllKeys }) {
+            trip.selectedOptionIndices
+        } else {
+            trip.selectedOptionIndices.filterKeys { it in validAllKeys }
+        }
+        return if (cleanedModes === trip.sharedLegModes && cleanedOptions === trip.selectedOptionIndices) {
+            trip
+        } else {
+            trip.copy(
+                sharedLegModes = cleanedModes,
+                selectedOptionIndices = cleanedOptions
+            )
+        }
+    }
+
     private fun updateActiveTrip(
         recomputeLegs: Boolean = false,
         transform: (Trip) -> Trip
     ) {
         if (isStateLoaded && appState.trips.isEmpty()) return
         val current = _uiState.value.activeTrip
-        if (isStateLoaded && transform(current) == current) return
+        if (isStateLoaded && sanitizeTripLegMaps(transform(current)) == current) return
 
         val changed = commitAppStateMutation { s ->
             val activeId = s.activeTripId ?: s.trips.firstOrNull()?.id ?: return@commitAppStateMutation s
             s.copy(
                 trips = s.trips.map { t ->
-                    if (t.id == activeId) transform(t) else t
+                    if (t.id == activeId) sanitizeTripLegMaps(transform(t)) else t
                 }
             )
         }

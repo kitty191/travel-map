@@ -8,6 +8,7 @@ import com.tripmap.app.model.TransportMode
 import com.tripmap.app.model.Traveler
 import com.tripmap.app.model.Trip
 import com.tripmap.app.model.TripStop
+import java.text.BreakIterator
 import java.util.Locale
 import kotlin.math.atan2
 import kotlin.math.ceil
@@ -233,6 +234,44 @@ object ScheduleCalculator {
         } else {
             "${meters} m"
         }
+    }
+
+    /**
+     * Safely extracts the first visible grapheme cluster (supporting Emoji surrogate pairs and
+     * variation/ZWJ sequences) so avatar circles never display a broken UTF-16 half-surrogate box.
+     */
+    fun firstGrapheme(text: String, fallback: String = "?"): String {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return fallback
+        val iterator = BreakIterator.getCharacterInstance()
+        iterator.setText(trimmed)
+        val end = iterator.next()
+        return if (end != BreakIterator.DONE && end > 0) {
+            trimmed.substring(0, end)
+        } else {
+            val cpLen = Character.charCount(trimmed.codePointAt(0))
+            trimmed.substring(0, cpLen.coerceAtMost(trimmed.length))
+        }
+    }
+
+    /**
+     * Truncates [text] to at most [maxGraphemes] visible grapheme clusters without splitting Emoji
+     * surrogate pairs, appending [ellipsis] when truncated.
+     */
+    fun takeGraphemes(text: String, maxGraphemes: Int, ellipsis: String = ""): String {
+        if (maxGraphemes <= 0 || text.isEmpty()) return ""
+        val iterator = BreakIterator.getCharacterInstance()
+        iterator.setText(text)
+        var count = 0
+        var endIdx = iterator.next()
+        while (endIdx != BreakIterator.DONE) {
+            count++
+            if (count == maxGraphemes) {
+                return if (endIdx < text.length) text.substring(0, endIdx) + ellipsis else text
+            }
+            endIdx = iterator.next()
+        }
+        return text
     }
 
     internal fun isSameSpot(

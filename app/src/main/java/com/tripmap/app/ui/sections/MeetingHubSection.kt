@@ -567,7 +567,7 @@ private fun TravelerGlassRow(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = item.traveler.name.take(1),
+                        text = ScheduleCalculator.firstGrapheme(item.traveler.name),
                         color = Color.White,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold

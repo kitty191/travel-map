@@ -121,7 +121,7 @@ class TripViewModelTest {
 
     private fun createTestViewModel(
         repo: LocalTripRepository,
-        fakeClient: FakeRoutingClient
+        fakeClient: RoutingClient
     ): TripViewModel {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         return TripViewModel(
@@ -731,6 +731,66 @@ class TripViewModelTest {
             val reloadedRepo = LocalTripRepository(tmpDir, buildWebServiceKey = "wrong_android_key")
             assertTrue(reloadedRepo.loadAppState().isDarkMap)
             reloadedRepo.close()
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun moveStopPrunesOrphanedLegKeysAndCancelledPoiSearchDoesNotOverwritePresets() = runBlocking {
+        val tmpDir = Files.createTempDirectory("vm_test_move_stop_and_poi_cancel").toFile()
+        try {
+            val poiGate = CompletableDeferred<Unit>()
+            val baseFake = FakeRoutingClient()
+            val gatedPoiClient = object : RoutingClient by baseFake {
+                override suspend fun searchPoi(keyword: String, city: String, webServiceKey: String): PoiSearchResult {
+                    poiGate.await()
+                    return PoiSearchResult(
+                        places = listOf(PoiPlace("remote_1", "延迟返回的旧搜索结果", city, LatLngPoint(23.11, 113.25))),
+                        liveErrorMessage = null
+                    )
+                }
+            }
+            val repo = LocalTripRepository(tmpDir, buildWebServiceKey = "valid_web_key")
+            val vm = createTestViewModel(repo, gatedPoiClient)
+
+            // 1. Verify moveStop prunes stale approach & non-adjacent shared keys
+            val trip0 = vm.uiState.value.activeTrip // [stop0, stop1, stop2, stop3]
+            val s0 = trip0.stops[0].id
+            val s1 = trip0.stops[1].id
+            val s2 = trip0.stops[2].id
+            val trav0 = trip0.travelers[0].id
+            val oldApproachKey = trip0.approachLegKey(trav0, s0)
+            vm.selectTransitOption(oldApproachKey, 1)
+            assertEquals(1, vm.uiState.value.activeTrip.selectedOptionIndices[oldApproachKey])
+            assertTrue(vm.uiState.value.activeTrip.sharedLegModes.containsKey("$s0->$s1"))
+            assertTrue(vm.uiState.value.activeTrip.sharedLegModes.containsKey("$s1->$s2"))
+
+            // Swap Stop 0 and Stop 1 -> new order [s1, s0, s2, s3]
+            vm.moveStop(0, +1)
+            val reordered = vm.uiState.value.activeTrip
+            assertEquals(listOf(s1, s0), reordered.stops.take(2).map { it.id })
+            assertFalse("Stale approach option to old Stop 0 must be pruned", reordered.selectedOptionIndices.containsKey(oldApproachKey))
+            assertFalse("Non-adjacent old s0->s1 mode must be pruned", reordered.sharedLegModes.containsKey("$s0->$s1"))
+            assertFalse("Non-adjacent old s1->s2 mode must be pruned", reordered.sharedLegModes.containsKey("$s1->$s2"))
+            // Unaffected downstream adjacent pair s2->s3 stays preserved!
+            val s3 = trip0.stops[3].id
+            assertTrue(reordered.sharedLegModes.containsKey("$s2->$s3"))
+
+            // 2. Start in-flight POI search, then immediately clear input ("") before network completes
+            vm.searchPoi("广州塔")
+            assertTrue(vm.uiState.value.isSearchingPoi)
+            vm.searchPoi("")
+            assertFalse(vm.uiState.value.isSearchingPoi)
+            val defaultPresetCount = GuangzhouDemoData.presetsForCity("广州").size
+            assertEquals(defaultPresetCount, vm.uiState.value.poiResults.size)
+
+            // Even after releasing the gate, cancelled search must NOT overwrite cleared presets or set error banner
+            poiGate.complete(Unit)
+            assertEquals(defaultPresetCount, vm.uiState.value.poiResults.size)
+            assertEquals(null, vm.uiState.value.statusBanner)
+
+            vm.onCleared()
         } finally {
             tmpDir.deleteRecursively()
         }

@@ -10,6 +10,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,12 +22,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -35,6 +41,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Place
 import androidx.compose.material.icons.rounded.Refresh
@@ -47,6 +54,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -59,6 +67,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -66,14 +75,18 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.tripmap.app.engine.ScheduleCalculator
 import com.tripmap.app.model.ComputedLeg
 import com.tripmap.app.model.LatLngPoint
@@ -186,7 +199,7 @@ fun PoiPickerSheet(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = t.name.take(1),
+                                    text = ScheduleCalculator.firstGrapheme(t.name),
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = Color.White
@@ -353,6 +366,7 @@ fun PoiPickerSheet(
 fun StopEditorSheet(
     existing: TripStop,
     isMeetPoint: Boolean,
+    isFirstStop: Boolean = isMeetPoint,
     city: String,
     palette: GlassPalette,
     poiResults: List<PoiPlace>,
@@ -383,7 +397,11 @@ fun StopEditorSheet(
     )
 
     GlassBottomModalSheet(
-        title = if (isMeetPoint) "编辑首站会合点 · ${existing.name}" else "编辑途经景点 · ${existing.name}",
+        title = when {
+            isMeetPoint -> "编辑首站会合点 · ${existing.name}"
+            isFirstStop -> "编辑首站地点 · ${existing.name}"
+            else -> "编辑途经景点 · ${existing.name}"
+        },
         subtitle = "可更换地点、修改游玩时长与打卡备注",
         palette = palette,
         onDismiss = onDismiss
@@ -421,7 +439,7 @@ fun StopEditorSheet(
             }
 
             val stayText = when {
-                stayMinutes <= 0 -> "碰头即走（0分钟停留）"
+                stayMinutes <= 0 -> if (isMeetPoint) "碰头即走（0分钟停留）" else "即停即走（0分钟停留）"
                 stayMinutes >= 60 -> {
                     val h = stayMinutes / 60
                     val m = stayMinutes % 60
@@ -884,10 +902,11 @@ fun ShareTripSheet(
     onDismiss: () -> Unit
 ) {
     var importText by rememberSaveable { mutableStateOf("") }
+    var showFullPreview by remember { mutableStateOf(false) }
 
     GlassBottomModalSheet(
         title = "分享路线地图",
-        subtitle = "直接生成纯路线地图图片发给好友，对方无需下载软件",
+        subtitle = "自动排版为高清纯路线海报发给好友，对方无需下载软件",
         palette = palette,
         onDismiss = onDismiss
     ) {
@@ -949,22 +968,25 @@ fun ShareTripSheet(
                     )
                 }
             } else {
-                val previewShape = RoundedCornerShape(18.dp)
+                val previewShape = RoundedCornerShape(20.dp)
                 val previewAspect = mapPreviewBitmap?.let { bmp ->
-                    if (bmp.height > 0) (bmp.width.toFloat() / bmp.height.toFloat()).coerceIn(0.65f, 1.5f)
-                    else 3f / 4f
-                } ?: (3f / 4f)
+                    if (bmp.height > 0) (bmp.width.toFloat() / bmp.height.toFloat()).coerceIn(0.55f, 1.35f)
+                    else 0.72f
+                } ?: 0.72f
                 Box(
                     modifier = Modifier.fillMaxWidth(),
                     contentAlignment = Alignment.Center
                 ) {
                     Box(
                         modifier = Modifier
-                            .heightIn(max = 300.dp)
+                            .heightIn(max = 356.dp)
                             .aspectRatio(previewAspect, matchHeightConstraintsFirst = previewAspect <= 1f)
                             .clip(previewShape)
                             .background(if (palette.isDark) Color(0xFF0B1322) else Color(0xFFEAF0F6))
-                            .border(0.9.dp, palette.innerTileBorder, previewShape),
+                            .border(0.9.dp, palette.innerTileBorder, previewShape)
+                            .clickable(enabled = mapPreviewBitmap != null && !isGeneratingMap) {
+                                showFullPreview = true
+                            },
                         contentAlignment = Alignment.Center
                     ) {
                         when {
@@ -980,7 +1002,7 @@ fun ShareTripSheet(
                                         color = palette.accentBlue
                                     )
                                     Text(
-                                        text = "正在生成高清路线地图...",
+                                        text = "正在排版高清路线海报...",
                                         fontSize = 12.sp,
                                         color = palette.textSecondary
                                     )
@@ -995,6 +1017,21 @@ fun ShareTripSheet(
                                         .fillMaxWidth()
                                         .fillMaxHeight()
                                 )
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(10.dp)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(Color(0xB80F172A))
+                                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                                ) {
+                                    Text(
+                                        text = "点击查看大图",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color.White
+                                    )
+                                }
                             }
                             else -> {
                                 Text(
@@ -1148,6 +1185,166 @@ fun ShareTripSheet(
                     contentAlignment = Alignment.Center
                 ) {
                     Text("导入此行程", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                }
+            }
+        }
+    }
+
+    val fullBitmap = mapPreviewBitmap
+    if (showFullPreview && fullBitmap != null) {
+        Dialog(
+            onDismissRequest = { showFullPreview = false },
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            )
+        ) {
+            var zoom by remember(fullBitmap) { mutableFloatStateOf(1f) }
+            var pan by remember(fullBitmap) { mutableStateOf(Offset.Zero) }
+            var viewportSize by remember { mutableStateOf(IntSize.Zero) }
+            val transformState = rememberTransformableState { zoomChange, panChange, _ ->
+                val nextZoom = (zoom * zoomChange).coerceIn(1f, 3.5f)
+                zoom = nextZoom
+                pan = if (nextZoom <= 1.02f) {
+                    Offset.Zero
+                } else {
+                    val maxPanX = (viewportSize.width.coerceAtLeast(1080) * (nextZoom - 1f) * 0.52f).coerceAtLeast(0f)
+                    val maxPanY = (viewportSize.height.coerceAtLeast(1600) * (nextZoom - 1f) * 0.52f).coerceAtLeast(0f)
+                    Offset(
+                        x = (pan.x + panChange.x).coerceIn(-maxPanX, maxPanX),
+                        y = (pan.y + panChange.y).coerceIn(-maxPanY, maxPanY)
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xEC060A14))
+                    .pointerInput(Unit) {
+                        detectTapGestures(
+                            onDoubleTap = {
+                                if (zoom > 1.1f) {
+                                    zoom = 1f
+                                    pan = Offset.Zero
+                                } else {
+                                    zoom = 2.15f
+                                }
+                            },
+                            onTap = {
+                                if (zoom <= 1.05f) showFullPreview = false
+                            }
+                        )
+                    }
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(top = 74.dp, bottom = 92.dp, start = 14.dp, end = 14.dp)
+                        .onSizeChanged { viewportSize = it }
+                        .transformable(state = transformState),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        bitmap = fullBitmap.asImageBitmap(),
+                        contentDescription = "高清路线海报全屏预览",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = zoom
+                                scaleY = zoom
+                                translationX = pan.x
+                                translationY = pan.y
+                            }
+                    )
+                }
+
+                // Top lightbox header
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 18.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (zoom > 1.05f) "双指缩放 · 双击还原" else "高清路线海报 · 双指可缩放",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White.copy(alpha = 0.86f)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.16f))
+                            .clickable { showFullPreview = false },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "关闭大图预览",
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                // Bottom quick share/save bar
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 20.dp, vertical = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1.25f)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Brush.horizontalGradient(listOf(Color(0xFF059669), Color(0xFF10B981))))
+                            .clickable { onShareMapImage(fullBitmap) }
+                            .padding(vertical = 13.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Share,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "直接发给好友",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Brush.horizontalGradient(listOf(Color(0xFF2563EB), Color(0xFF0EA5E9))))
+                            .clickable { onSaveMapToGallery(fullBitmap) }
+                            .padding(vertical = 13.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "保存到相册",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp
+                        )
+                    }
                 }
             }
         }

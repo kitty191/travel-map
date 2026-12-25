@@ -102,6 +102,30 @@ object TripShareCodec {
 
         val cleanTitle = trip.title.trim().take(48).ifEmpty { "导入行程" }
         val cleanCity = trip.city.trim().take(20).ifEmpty { "广州" }
+        val sanitizedTravelers = trip.travelers.map { t ->
+            t.copy(
+                name = t.name.trim().take(24).ifEmpty { "成员" },
+                departMinuteOfDay = t.departMinuteOfDay.coerceIn(0, 23 * 60 + 59)
+            )
+        }
+        val sanitizedStops = trip.stops.map { s ->
+            s.copy(
+                name = s.name.trim().take(40).ifEmpty { "未命名景点" },
+                stayMinutes = s.stayMinutes.coerceIn(0, 480)
+            )
+        }
+        val validSharedKeys = buildSet {
+            for (i in 0 until sanitizedStops.lastIndex) {
+                add("${sanitizedStops[i].id}->${sanitizedStops[i + 1].id}")
+            }
+        }
+        val firstStopId = sanitizedStops.firstOrNull()?.id
+        val validAllLegKeys = buildSet {
+            addAll(validSharedKeys)
+            if (firstStopId != null) {
+                sanitizedTravelers.forEach { t -> add("approach:${t.id}->$firstStopId") }
+            }
+        }
 
         return trip.copy(
             id = "imported_${UUID.randomUUID().toString().take(8)}",
@@ -109,18 +133,10 @@ object TripShareCodec {
             city = cleanCity,
             targetMeetMinuteOfDay = trip.targetMeetMinuteOfDay.coerceIn(0, 23 * 60 + 59),
             bufferMinutes = trip.bufferMinutes.coerceIn(0, 30),
-            travelers = trip.travelers.map { t ->
-                t.copy(
-                    name = t.name.trim().take(24).ifEmpty { "成员" },
-                    departMinuteOfDay = t.departMinuteOfDay.coerceIn(0, 23 * 60 + 59)
-                )
-            },
-            stops = trip.stops.map { s ->
-                s.copy(
-                    name = s.name.trim().take(40).ifEmpty { "未命名景点" },
-                    stayMinutes = s.stayMinutes.coerceIn(0, 480)
-                )
-            }
+            travelers = sanitizedTravelers,
+            stops = sanitizedStops,
+            sharedLegModes = trip.sharedLegModes.filterKeys { it in validSharedKeys },
+            selectedOptionIndices = trip.selectedOptionIndices.filterKeys { it in validAllLegKeys }
         )
     }
 

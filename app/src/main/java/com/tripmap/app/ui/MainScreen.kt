@@ -47,6 +47,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
@@ -822,26 +823,28 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
                                     )
                                 }
 
-                                item(key = "timeline_header") {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(top = 4.dp, start = 2.dp, end = 2.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = if (state.activeTrip.travelers.size >= 2) "共同打卡时间轴" else "路线与途经点",
-                                            fontSize = 15.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = palette.textPrimary
-                                        )
-                                        Text(
-                                            text = "全程 ${ScheduleCalculator.formatDistance(state.schedule.totalSharedDistanceMeters)}",
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            color = palette.textSecondary
-                                        )
+                                if (state.activeTrip.stops.isNotEmpty()) {
+                                    item(key = "timeline_header") {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(top = 4.dp, start = 2.dp, end = 2.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = if (state.activeTrip.travelers.size >= 2) "共同打卡时间轴" else "路线与途经点",
+                                                fontSize = 15.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = palette.textPrimary
+                                            )
+                                            Text(
+                                                text = "全程 ${ScheduleCalculator.formatDistance(state.schedule.totalSharedDistanceMeters)}",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = palette.textSecondary
+                                            )
+                                        }
                                     }
                                 }
 
@@ -1132,9 +1135,11 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
     }
 
     if (editingStop != null) {
+        val isFirstStop = editingStopIdx == 0
         StopEditorSheet(
             existing = editingStop,
-            isMeetPoint = editingStopIdx == 0,
+            isMeetPoint = isFirstStop && state.activeTrip.travelers.size >= 2,
+            isFirstStop = isFirstStop,
             city = state.activeTrip.city,
             palette = palette,
             poiResults = state.poiResults,
@@ -1210,16 +1215,26 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
     if (showShareSheet) {
         val canExportMap = state.activeTrip.stops.isNotEmpty() || state.activeTrip.travelers.isNotEmpty()
         val canExportCode = com.tripmap.app.engine.TripShareCodec.canEncode(state.activeTrip)
+        val shareSheetScope = rememberCoroutineScope()
         var isExportingImage by remember { mutableStateOf(false) }
         var shareGenerateJob by remember { mutableStateOf<Job?>(null) }
         var shareGenerateGen by remember { mutableIntStateOf(0) }
+
+        DisposableEffect(Unit) {
+            onDispose {
+                shareGenerateGen++
+                shareGenerateJob?.cancel()
+                isGeneratingShareMap = false
+                shareMapBitmap = null
+            }
+        }
 
         fun triggerGenerateMap() {
             if (!canExportMap) return
             val gen = ++shareGenerateGen
             shareGenerateJob?.cancel()
             isGeneratingShareMap = true
-            shareGenerateJob = mainScope.launch {
+            shareGenerateJob = shareSheetScope.launch {
                 try {
                     val bmp = runCatching {
                         mapSnapshotController.captureCleanRouteMap(
@@ -1241,12 +1256,11 @@ fun MainScreen(viewModel: TripViewModel = viewModel(factory = TripViewModel.Fact
 
         LaunchedEffect(
             showShareSheet,
-            state.activeTrip.id,
-            state.activeTrip.stops,
-            state.activeTrip.travelers,
+            state.activeTrip,
             state.legsById,
             state.isRouting,
-            state.isDarkMap
+            state.isDarkMap,
+            state.forceDemoMap
         ) {
             if (!canExportMap) {
                 shareGenerateGen++

@@ -188,6 +188,77 @@ class ScheduleAndShareEngineTest {
     }
 
     @Test
+    fun labelCollisionPlacerSeparatesNearbyStopsInsideBounds() {
+        val bounds = TripMapImageExporter.Box2D(left = 16f, top = 16f, right = 940f, bottom = 844f)
+        val anchors = listOf(
+            420f to 410f,
+            432f to 418f,
+            426f to 424f
+        )
+        val occupied = mutableListOf<TripMapImageExporter.Box2D>()
+        anchors.forEach { (ax, ay) ->
+            occupied.add(TripMapImageExporter.Box2D(ax - 15f, ay - 15f, ax + 15f, ay + 15f))
+        }
+        val placedLabels = mutableListOf<TripMapImageExporter.Box2D>()
+        anchors.forEach { (ax, ay) ->
+            val box = TripMapImageExporter.findBestNonOverlappingBox(
+                anchorX = ax,
+                anchorY = ay,
+                width = 180f,
+                height = 48f,
+                bounds = bounds,
+                occupied = occupied,
+                gap = 20f,
+                pad = 8f
+            )
+            assertTrue("Label left out of bounds: $box", box.left >= bounds.left - 0.01f)
+            assertTrue("Label top out of bounds: $box", box.top >= bounds.top - 0.01f)
+            assertTrue("Label right out of bounds: $box", box.right <= bounds.right + 0.01f)
+            assertTrue("Label bottom out of bounds: $box", box.bottom <= bounds.bottom + 0.01f)
+            placedLabels.add(box)
+            occupied.add(box)
+        }
+        for (i in placedLabels.indices) {
+            for (j in i + 1 until placedLabels.size) {
+                val overlap = TripMapImageExporter.overlapArea(placedLabels[i], placedLabels[j])
+                assertEquals(
+                    "Nearby stop labels $i and $j must not overlap: ${placedLabels[i]} vs ${placedLabels[j]}",
+                    0f,
+                    overlap,
+                    0.01f
+                )
+            }
+        }
+    }
+
+    @Test
+    fun firstGraphemeAndShareCodecOrphanPruningWorkSafely() {
+        assertEquals("😎", ScheduleCalculator.firstGrapheme("😎阿杰"))
+        assertEquals("🐱", ScheduleCalculator.firstGrapheme("  🐱小美 "))
+        assertEquals("张", ScheduleCalculator.firstGrapheme("张三"))
+        assertEquals("?", ScheduleCalculator.firstGrapheme("   "))
+        assertEquals("😎阿杰…", ScheduleCalculator.takeGraphemes("😎阿杰去广州", 3, "…"))
+        assertEquals("陈家祠", ScheduleCalculator.takeGraphemes("陈家祠", 5, "…"))
+
+        val base = GuangzhouDemoData.createDefaultGuangzhouTrip()
+        val validShared = base.sharedLegKey(base.stops[0].id, base.stops[1].id)
+        val validApproach = base.approachLegKey(base.travelers[0].id, base.stops[0].id)
+        val dirtyTrip = base.copy(
+            sharedLegModes = base.sharedLegModes + ("orphan_a->orphan_b" to TransportMode.DRIVING),
+            selectedOptionIndices = mapOf(
+                validShared to 1,
+                validApproach to 1,
+                "approach:deleted_trav->${base.stops[0].id}" to 2,
+                "orphan_a->orphan_b" to 0
+            )
+        )
+        val decoded = TripShareCodec.decode(TripShareCodec.encode(dirtyTrip)).getOrThrow()
+        assertFalse(decoded.sharedLegModes.containsKey("orphan_a->orphan_b"))
+        assertTrue(decoded.sharedLegModes.containsKey(validShared))
+        assertEquals(setOf(validShared, validApproach), decoded.selectedOptionIndices.keys)
+    }
+
+    @Test
     fun soloBackwardTripOmitsGroupBufferAndPropagatesPendingTimes() {
         val base = GuangzhouDemoData.createDefaultGuangzhouTrip()
         val soloTrip = base.copy(

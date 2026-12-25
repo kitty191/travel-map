@@ -7,6 +7,7 @@ import com.tripmap.app.model.PoiPlace
 import com.tripmap.app.model.RouteStep
 import com.tripmap.app.model.TransitPlanOption
 import com.tripmap.app.model.TransportMode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -279,6 +280,8 @@ class AmapWebServiceClient(
                     liveErrorMessage = null
                 )
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             val reason = e.javaClass.simpleName.ifBlank { "网络异常" }
             PoiSearchResult(
@@ -410,6 +413,8 @@ class AmapWebServiceClient(
                     LiveApiOutcome.Failure(mapAmapErrorMessage("", "未查询到可用路线"))
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             val reason = e.javaClass.simpleName.ifBlank { "网络异常" }
             LiveApiOutcome.Failure(mapAmapErrorMessage("", reason))
